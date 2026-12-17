@@ -1006,11 +1006,120 @@ pub struct UserProfile {
 pub async fn user_profile(session: &Session, user_id: &str) -> Option<UserProfile> {
     let bytes = session
         .spclient()
-        .get_user_profile(user_id, Some(0), Some(0))
+        .get_user_profile(&urlencoding::encode(user_id), Some(0), Some(0))
         .await
         .ok()?;
     let json: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
     Some(profile_from_json(&json))
+}
+
+#[derive(Clone, Debug)]
+pub struct ProfileDetails {
+    pub user: UserProfile,
+    pub followers: Option<u64>,
+    pub following: Option<u64>,
+    pub playlists: Vec<Playlist>,
+    pub playlist_count: Option<u64>,
+}
+
+fn profile_cover(item: &serde_json::Value) -> Vec<Image> {
+    let url = ["image_url", "image_uri", "image", "picture"]
+        .iter()
+        .filter_map(|key| item[*key].as_str())
+        .chain(
+            item["images"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|img| img["url"].as_str()),
+        )
+        .find_map(|value| {
+            if let Some(parts) = value.strip_prefix("spotify:mosaic:") {
+                let tiles: Vec<_> = parts.split(':').collect();
+                if tiles.len() == 4
+                    && tiles
+                        .iter()
+                        .all(|t| t.len() == 40 && t.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Some(format!("https://mosaic.scdn.co/300/{}", tiles.concat()));
+                }
+                return None;
+            }
+            image_url(value)
+        });
+    url.into_iter()
+        .map(|url| Image {
+            url,
+            width: None,
+            height: None,
+        })
+        .collect()
+}
+
+pub async fn profile_details(session: &Session, id: &str) -> Option<ProfileDetails> {
+    let bytes = session
+        .spclient()
+        .get_user_profile(&urlencoding::encode(id), Some(50), Some(0))
+        .await
+        .ok()?;
+    details_from_json(&serde_json::from_slice(&bytes).ok()?)
+}
+
+fn details_from_json(json: &serde_json::Value) -> Option<ProfileDetails> {
+    let user = profile_from_json(json);
+    if user.name.is_none()
+        && user.image_url.is_none()
+        && json.get("uri").is_none()
+        && json.get("public_playlists").is_none()
+    {
+        return None;
+    }
+    let playlists = json["public_playlists"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|item| {
+            let uri = crate::link::canonical_context_uri(item["uri"].as_str()?);
+            let id = uri.strip_prefix("spotify:playlist:")?;
+            if id.is_empty() || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return None;
+            }
+            Some(Playlist {
+                id: id.to_string(),
+                uri,
+                name: item["name"].as_str()?.to_string(),
+                images: profile_cover(item),
+                public: Some(true),
+                owner: Owner {
+                    id: item["owner_uri"]
+                        .as_str()
+                        .and_then(|uri| uri.strip_prefix("spotify:user:"))
+                        .map(str::to_owned),
+                    display_name: item["owner_name"]
+                        .as_str()
+                        .filter(|s| !s.trim().is_empty())
+                        .map(str::to_owned)
+                        .or_else(|| {
+                            item.get("owner_uri")
+                                .is_none()
+                                .then(|| user.name.clone())
+                                .flatten()
+                        }),
+                    ..Default::default()
+                },
+                ..Default::default()
+            })
+        })
+        .collect();
+    Some(ProfileDetails {
+        user,
+        playlist_count: json["total_public_playlists_count"]
+            .as_u64()
+            .or_else(|| json["public_playlists_count"].as_u64()),
+        followers: json["followers_count"].as_u64(),
+        following: json["following_count"].as_u64(),
+        playlists,
+    })
 }
 
 /// Reads the name and avatar out of a profile view answer.
@@ -1023,7 +1132,7 @@ fn profile_from_json(json: &serde_json::Value) -> UserProfile {
     };
     UserProfile {
         name: text("name"),
-        image_url: text("image_url"),
+        image_url: text("image_url").and_then(|url| image_url(&url)),
     }
 }
 
@@ -2161,6 +2270,28 @@ mod tests {
             Some("2023-11-14T22:13:20Z")
         );
         assert_eq!(iso8601(0), None, "never recorded");
+    }
+
+    #[test]
+    fn profile_details_keep_public_playlists_and_avatar() {
+        let details = details_from_json(&serde_json::json!({
+            "name":"Alice","image_url":"spotify:image:abc","followers_count":12,
+            "public_playlists":[{"uri":"spotify:playlist:123","name":"Songs","image_url":"spotify:image:abc"},null,{"uri":"spotify:track:1","name":"Track"}]
+        })).unwrap();
+        assert_eq!(details.user.image_url, image_url("spotify:image:abc"));
+        assert_eq!(details.followers, Some(12));
+        assert_eq!(details.playlists.len(), 1);
+        let list = &details.playlists[0];
+        assert_eq!(list.uri, "spotify:playlist:123");
+        assert_eq!(list.images[0].url, "https://i.scdn.co/image/abc");
+        let tile = "a".repeat(40);
+        let mosaic =
+            serde_json::json!({"image_url":format!("spotify:mosaic:{tile}:{tile}:{tile}:{tile}")});
+        assert_eq!(
+            profile_cover(&mosaic)[0].url,
+            format!("https://mosaic.scdn.co/300/{}", tile.repeat(4))
+        );
+        assert!(details_from_json(&serde_json::json!({})).is_none());
     }
 
     /// The profile view gives a user's name and avatar; blanks and nulls

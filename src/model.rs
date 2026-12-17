@@ -703,10 +703,11 @@ pub enum SearchFilter {
     Playlists,
     Podcasts,
     Episodes,
+    Profiles,
 }
 
 impl SearchFilter {
-    pub const ALL: [SearchFilter; 7] = [
+    pub const ALL: [SearchFilter; 8] = [
         Self::All,
         Self::Songs,
         Self::Artists,
@@ -714,6 +715,7 @@ impl SearchFilter {
         Self::Playlists,
         Self::Podcasts,
         Self::Episodes,
+        Self::Profiles,
     ];
 
     pub fn label(self, locale: crate::i18n::Locale) -> std::borrow::Cow<'static, str> {
@@ -726,12 +728,23 @@ impl SearchFilter {
             Self::Playlists => gettext(locale, "Playlists"),
             Self::Podcasts => gettext(locale, "Podcasts"),
             Self::Episodes => gettext(locale, "Episodes"),
+            Self::Profiles => gettext(locale, "Profiles"),
         }
     }
 }
 
+pub struct ProfileView {
+    pub id: String,
+    pub name: String,
+    pub requested: Instant,
+    pub details: Loadable<Arc<crate::session_reads::ProfileDetails>>,
+}
+
 #[derive(Default)]
 pub struct SearchState {
+    pub profile: Option<ProfileView>,
+    pub preview_profile: Option<ProfileView>,
+    pub profile_serial: u64,
     pub query: String,
     pub committed: String,
     pub serial: u64,
@@ -1222,6 +1235,10 @@ pub enum Action {
     EndSearchRun,
     ForgetSearch(String),
     SetSearchFilter(SearchFilter),
+    OpenProfile(String, String),
+    LoadProfileImages(Vec<String>),
+    PreviewProfile(String, String),
+    ProfileCovers(Vec<String>),
     FocusSearch,
     LoadMore(Page),
     LoadWindow {

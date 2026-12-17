@@ -2404,6 +2404,17 @@ impl App {
                     .get()
                     .and_then(|playlists| playlists.iter().find(|playlist| playlist.id == id))
             })
+            .or_else(|| self.playlist_headers.get(id))
+            .or_else(|| {
+                self.search
+                    .profile
+                    .as_ref()?
+                    .details
+                    .get()?
+                    .playlists
+                    .iter()
+                    .find(|p| p.id == id)
+            })
     }
 
     pub fn known_album(&self, id: &str) -> Option<&Album> {
@@ -2743,6 +2754,25 @@ impl App {
                 }
                 Event::FriendActivity { generation, result } => {
                     self.receive_friends(generation, result)
+                }
+                Event::ProfileDetails(id, serial, details) => {
+                    if self.search.profile_serial == serial
+                        && let Some(view) = self
+                            .search
+                            .profile
+                            .as_mut()
+                            .or(self.search.preview_profile.as_mut())
+                            .filter(|p| p.id == id)
+                    {
+                        if let Some(details) = details {
+                            let user = details.user.clone();
+                            view.details = Loadable::Loaded(details.into());
+                            self.set_user_name(id.clone(), user.name);
+                            self.set_user_image(id, user.image_url);
+                        } else {
+                            view.details = Loadable::Failed("Profile unavailable".into());
+                        }
+                    }
                 }
                 Event::UserName { id, name, image } => {
                     self.set_user_name(id.clone(), name);
@@ -3187,6 +3217,8 @@ impl App {
         self.control_devices_stale = true;
         self.devices_fetched_at = None;
         self.search.results = Loadable::NotLoaded;
+        self.search.profile = None;
+        self.search.preview_profile = None;
         self.search.committed.clear();
         self.search.committed_run = None;
         self.search.typed_entry = None;
@@ -6687,6 +6719,8 @@ impl App {
             return;
         }
         self.search.serial += 1;
+        self.search.profile = None;
+        self.search.preview_profile = None;
         self.search.committed = query.clone();
         self.search.committed_run = None;
         self.search.playlists = None;
@@ -6785,6 +6819,31 @@ impl App {
         {
             self.search.results = Loadable::Failed(self.search.error.clone().unwrap());
         }
+    }
+
+    fn start_profile(&mut self, id: String, name: String) -> ProfileView {
+        self.search.profile_serial += 1;
+        self.backend.send(Command::ProfileDetails(
+            id.clone(),
+            self.search.profile_serial,
+        ));
+        ProfileView {
+            id,
+            name,
+            requested: Instant::now(),
+            details: Loadable::Loading,
+        }
+    }
+
+    pub fn profile_cover_source(&self, id: &str) -> Option<&Playlist> {
+        self.playlist_headers
+            .get(id)
+            .filter(|p| !p.images.is_empty())
+            .or_else(|| self.known_playlist(id).filter(|p| !p.images.is_empty()))
+    }
+
+    pub fn needs_profile_cover(&self, id: &str) -> bool {
+        self.local_ready && self.network_reachable && !self.playlist_headers_requested.contains(id)
     }
 
     /// Resolves user IDs that do not have a cached display name.
@@ -8863,6 +8922,7 @@ impl App {
 
     pub fn can_go_back(&self) -> bool {
         self.history_index > 0
+            || (matches!(self.page(), Page::Search) && self.search.profile.is_some())
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -11239,7 +11299,10 @@ impl App {
                 self.actions.push(Action::ShowWindow);
             }
             Action::Back => {
-                if self.can_go_back() {
+                if matches!(self.page(), Page::Search) && self.search.profile.is_some() {
+                    self.search.preview_profile = self.search.profile.take();
+                    crate::ui::motion::hint_direction(ctx, true);
+                } else if self.can_go_back() {
                     crate::ui::motion::hint_direction(ctx, true);
                     self.pending_link = None;
                     self.prerelease_request = None;
@@ -11922,7 +11985,50 @@ impl App {
                 self.settings.search_history.retain(|entry| entry != &query);
                 self.settings_dirty = true;
             }
-            Action::SetSearchFilter(filter) => self.search.filter = filter,
+            Action::SetSearchFilter(filter) => {
+                self.search.profile = None;
+                self.search.filter = filter;
+            }
+            Action::LoadProfileImages(ids) => {
+                if self.local_ready && self.network_reachable {
+                    let missing: Vec<_> = ids
+                        .into_iter()
+                        .filter(|id| !self.user_images.contains_key(id))
+                        .collect();
+                    for id in &missing {
+                        self.user_images.insert(id.clone(), None);
+                    }
+                    if !missing.is_empty() {
+                        self.backend.send(Command::UserNames(missing));
+                    }
+                }
+            }
+            Action::ProfileCovers(ids) => {
+                let unread: Vec<_> = ids
+                    .into_iter()
+                    .filter(|id| self.playlist_headers_requested.insert(id.clone()))
+                    .collect();
+                if !unread.is_empty() {
+                    self.backend.send(Command::PlaylistHeaders(unread));
+                }
+            }
+            Action::PreviewProfile(id, name) => {
+                if self.search.profile.is_none()
+                    && self.search.preview_profile.is_none()
+                    && self.local_ready
+                    && self.network_reachable
+                {
+                    self.search.preview_profile = Some(self.start_profile(id, name));
+                }
+            }
+            Action::OpenProfile(id, name) => {
+                let preview = self.search.preview_profile.take().filter(|p| {
+                    p.id == id
+                        && p.requested.elapsed() < std::time::Duration::from_secs(120)
+                        && !matches!(p.details, Loadable::Failed(_))
+                });
+                self.search.profile = Some(preview.unwrap_or_else(|| self.start_profile(id, name)));
+            }
             Action::FocusSearch => {
                 self.search.focus_requested = true;
                 if !matches!(self.page(), Page::Search) {
@@ -20931,6 +21037,82 @@ mod tests {
         app.check_tray_wait(started + TRAY_WAIT, false);
         assert!(!app.wants_show);
         app.backend.shutdown();
+    }
+
+    #[test]
+    fn search_profile_reuses_preview_and_ignores_old_answers() {
+        let mut app = test_app("profile-preview");
+        let ctx = egui::Context::default();
+        app.apply(Action::Open(Page::Search), &ctx);
+        app.run_search("alice".into());
+        app.local_ready = true;
+        app.network_reachable = true;
+        app.apply(Action::PreviewProfile("123".into(), "Alice".into()), &ctx);
+        let serial = app.search.profile_serial;
+        app.apply(Action::OpenProfile("123".into(), "Alice".into()), &ctx);
+        assert_eq!(app.search.profile_serial, serial);
+        let profile = crate::session_reads::ProfileDetails {
+            user: Default::default(),
+            followers: Some(9),
+            following: None,
+            playlist_count: Some(1),
+            playlists: vec![Playlist {
+                id: "pl1".into(),
+                name: "Mix".into(),
+                ..Default::default()
+            }],
+        };
+        app.handle_backend_events(vec![Event::ProfileDetails(
+            "123".into(),
+            serial,
+            Some(Box::new(profile)),
+        )]);
+        app.apply(Action::Back, &ctx);
+        app.apply(Action::OpenProfile("123".into(), "Alice".into()), &ctx);
+        assert_eq!(app.search.profile_serial, serial);
+        assert_eq!(app.known_playlist("pl1").unwrap().name, "Mix");
+        assert!(app.profile_cover_source("pl1").is_none());
+        app.handle_backend_events(vec![Event::PlaylistHeader(Box::new(Playlist {
+            id: "pl1".into(),
+            name: "Mix".into(),
+            images: vec![crate::api::models::Image {
+                url: "https://i.scdn.co/image/abc".into(),
+                width: None,
+                height: None,
+            }],
+            ..Default::default()
+        }))]);
+        assert_eq!(
+            app.profile_cover_source("pl1").unwrap().images[0].url,
+            "https://i.scdn.co/image/abc"
+        );
+        app.run_search("bob".into());
+        app.apply(Action::OpenProfile("456".into(), "Bob".into()), &ctx);
+        app.handle_backend_events(vec![Event::ProfileDetails("123".into(), serial, None)]);
+        assert!(matches!(
+            app.search.profile.as_ref().unwrap().details,
+            Loadable::Loading
+        ));
+        app.backend.shutdown();
+    }
+
+    #[test]
+    fn search_profile_back_preserves_results_and_new_search_clears_profile() {
+        let mut app = test_app("profile-nav");
+        let ctx = egui::Context::default();
+        app.apply(Action::Open(Page::Search), &ctx);
+        app.run_search("alice".into());
+        let open = || Action::OpenProfile("123".into(), "Alice".into());
+        app.apply(open(), &ctx);
+        assert!(app.can_go_back());
+        assert_eq!(app.search.profile.as_ref().unwrap().id, "123");
+        app.apply(Action::Back, &ctx);
+        assert!(app.search.profile.is_none());
+        assert_eq!(app.search.committed, "alice");
+        assert!(matches!(app.page(), Page::Search));
+        app.apply(open(), &ctx);
+        app.run_search("bob".into());
+        assert!(app.search.profile.is_none());
     }
 
     fn test_app(name: &str) -> App {

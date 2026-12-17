@@ -18,6 +18,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         recent(app, ui);
         return;
     }
+    if app.search.profile.is_some() {
+        show_profile(app, ui);
+        return;
+    }
     ui.add_space(4.0);
     let labels: Vec<_> = SearchFilter::ALL
         .iter()
@@ -31,6 +35,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.actions.push(Action::SetSearchFilter(filter));
     }
     ui.add_space(12.0);
+    if app.search.filter == SearchFilter::Profiles
+        || (app.search.filter == SearchFilter::All && profile_id(&app.search.committed).is_some())
+    {
+        profiles(app, ui);
+        return;
+    }
     let pending = app.search.catalogue_pending || app.search.playlists_pending;
     if pending {
         widgets::loading_row(ui, &palette, app.locale);
@@ -70,6 +80,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         return;
     }
     match app.search.filter {
+        SearchFilter::Profiles => profiles(app, ui),
         SearchFilter::All => all(app, ui, &results),
         SearchFilter::Songs => songs(app, ui, &results, usize::MAX),
         SearchFilter::Artists => artists_grid(app, ui, &results),
@@ -610,7 +621,11 @@ fn albums_grid(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
     });
 }
 
-fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &crate::api::models::Playlist) {
+fn playlist_card(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    playlist: &crate::api::models::Playlist,
+) -> bool {
     let context_here = app.playing_context_uri().as_deref() == Some(playlist.uri.as_str());
     let playing_here = context_here && app.believed_playing();
     let card_art = app.art_px(widgets::CARD_ART);
@@ -651,6 +666,7 @@ fn playlist_card(app: &mut App, ui: &mut egui::Ui, playlist: &crate::api::models
                 owned.then_some(playlist),
             );
         });
+    ui.is_rect_visible(card.response.rect)
 }
 
 fn shelf_playlists(app: &mut App, ui: &mut egui::Ui, results: &SearchResults) {
@@ -746,4 +762,443 @@ fn episodes(app: &mut App, ui: &mut egui::Ui, results: &SearchResults, limit: us
 #[allow(dead_code)]
 fn align_right(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
     ui.with_layout(Layout::right_to_left(Align::Center), add);
+}
+
+fn profiles(app: &mut App, ui: &mut egui::Ui) {
+    let query = app.search.committed.trim();
+    if query.is_empty() {
+        return;
+    }
+    if let Some(id) = profile_id(query) {
+        if profile_row(app, ui, &id, &id).clicked() {
+            app.actions.push(Action::OpenProfile(id.clone(), id));
+        } else if app.search.preview_profile.is_none() && app.local_ready && app.network_reachable {
+            app.actions.push(Action::PreviewProfile(id.clone(), id));
+        }
+        return;
+    }
+
+    let friends = app
+        .friends
+        .get()
+        .into_iter()
+        .flatten()
+        .filter_map(|friend| {
+            Some((
+                friend.user_uri.strip_prefix("spotify:user:")?,
+                friend.user_name.as_str(),
+            ))
+        });
+    let library = app.library.playlists.get().into_iter().flatten();
+    let found = app
+        .search
+        .results
+        .get()
+        .and_then(|results| results.playlists.as_ref())
+        .into_iter()
+        .flat_map(|page| &page.items);
+    let owners = library.chain(found).filter_map(|playlist| {
+        let owner = &playlist.owner;
+        let id = owner
+            .id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .or_else(|| owner.uri.as_deref()?.strip_prefix("spotify:user:"))?;
+        Some((id, owner.display_name.as_deref().unwrap_or(id)))
+    });
+    let rows = matching_profiles(query, friends.chain(owners));
+    let mut missing = Vec::new();
+    let mut selected = None;
+    if !rows.is_empty() {
+        theme::section_title(ui, &app.palette, &gettext(app.locale, "Profiles"));
+        ui.add_space(6.0);
+    }
+    let exact = rows
+        .first()
+        .filter(|(id, name)| *id == query || name.to_lowercase() == query.to_lowercase())
+        .map(|pair| pair.0);
+    for &(id, name) in &rows {
+        let response = profile_row(app, ui, id, name);
+        if response.clicked() {
+            selected = Some(Action::OpenProfile(id.to_string(), name.to_string()));
+        }
+        if Some(id) == exact
+            && app.local_ready
+            && app.network_reachable
+            && app.search.preview_profile.is_none()
+            && !response.clicked()
+        {
+            app.actions
+                .push(Action::PreviewProfile(id.to_owned(), name.to_owned()));
+        } else if Some(id) != exact
+            && missing.len() < 12
+            && ui.is_rect_visible(response.rect)
+            && needs_avatar(app, id)
+        {
+            missing.push(id.to_string());
+        }
+    }
+    if rows.is_empty() && (app.search.catalogue_pending || app.search.playlists_pending) {
+        widgets::loading_row(ui, &app.palette, app.locale);
+    } else if rows.is_empty() {
+        ui.label(
+            gettext(
+                app.locale,
+                "No matching friends or playlist owners. Try a Spotify profile link or user ID.",
+            )
+            .as_ref(),
+        );
+    }
+    if valid_id(query)
+        && !query.contains(char::is_whitespace)
+        && !rows.iter().any(|(id, _)| *id == query)
+    {
+        ui.add_space(12.0);
+        if theme::soft_button(
+            ui,
+            &app.palette,
+            Some(Icon::User),
+            &gettext(app.locale, "Open as Spotify user ID"),
+            false,
+        )
+        .clicked()
+        {
+            selected = Some(Action::OpenProfile(query.to_owned(), query.to_owned()));
+        }
+    }
+    if !missing.is_empty() {
+        app.actions.push(Action::LoadProfileImages(missing));
+    }
+    if let Some(action) = selected {
+        app.actions.push(action);
+    }
+}
+
+fn avatar<'a>(app: &'a App, id: &str) -> Option<&'a str> {
+    app.user_images
+        .get(id)
+        .and_then(Option::as_deref)
+        .or_else(|| {
+            app.friends
+                .get()?
+                .iter()
+                .find(|friend| friend.user_uri.strip_prefix("spotify:user:") == Some(id))?
+                .image_url
+                .as_deref()
+        })
+}
+
+fn needs_avatar(app: &App, id: &str) -> bool {
+    app.local_ready
+        && app.network_reachable
+        && !app.user_images.contains_key(id)
+        && avatar(app, id).is_none()
+}
+
+fn profile_row(app: &App, ui: &mut egui::Ui, id: &str, name: &str) -> egui::Response {
+    let palette = &app.palette;
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 68.0), Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
+        if response.hovered() || response.has_focus() {
+            painter.rect_filled(rect, 10.0, palette.surface_hover);
+        }
+        let portrait = Rect::from_min_size(rect.min + vec2(8.0, 8.0), Vec2::splat(52.0));
+        widgets::paint_cover(
+            ui,
+            palette,
+            avatar(app, id),
+            portrait,
+            26.0,
+            Icon::User,
+            Some(app.backend.art()),
+        );
+        let name = app
+            .user_names
+            .get(id)
+            .and_then(Option::as_deref)
+            .unwrap_or(name);
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, ui.is_enabled(), name)
+        });
+        painter.text(
+            rect.min + vec2(74.0, 23.0),
+            egui::Align2::LEFT_CENTER,
+            name,
+            egui::FontId::proportional(17.0),
+            palette.text,
+        );
+        painter.text(
+            rect.min + vec2(74.0, 45.0),
+            egui::Align2::LEFT_CENTER,
+            if name == id {
+                gettext(app.locale, "Profile").into_owned()
+            } else {
+                id.to_owned()
+            },
+            egui::FontId::proportional(13.0),
+            palette.secondary,
+        );
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+fn show_profile(app: &mut App, ui: &mut egui::Ui) {
+    let Some(view) = &app.search.profile else {
+        return;
+    };
+    let palette = &app.palette;
+    let locale = app.locale;
+    if theme::soft_button(
+        ui,
+        palette,
+        Some(Icon::ChevronLeft),
+        &gettext(locale, "Back to results"),
+        false,
+    )
+    .clicked()
+    {
+        app.actions.push(Action::Back);
+    }
+    ui.add_space(18.0);
+    let id = view.id.clone();
+    let name = app
+        .user_names
+        .get(&id)
+        .and_then(Option::as_ref)
+        .unwrap_or(&view.name)
+        .clone();
+    let image = avatar(app, &id).map(str::to_owned);
+    let state = view.details.clone();
+    let details = state.get();
+    let mut byline = Vec::new();
+    if let Some(data) = details {
+        use crate::i18n::ngettext;
+        use crate::util::format_count;
+        let count = data.playlist_count.unwrap_or(data.playlists.len() as u64);
+        byline.push((
+            ngettext(
+                locale,
+                "{count} public playlist",
+                "{count} public playlists",
+                count as u32,
+            )
+            .replace("{count}", &format_count(count)),
+            None,
+        ));
+        if let Some(n) = data.followers {
+            byline.push((
+                ngettext(locale, "{count} follower", "{count} followers", n as u32)
+                    .replace("{count}", &format_count(n)),
+                None,
+            ));
+        }
+        if let Some(n) = data.following {
+            byline.push((
+                gettext(locale, "{count} following").replace("{count}", &format_count(n)),
+                None,
+            ));
+        }
+    }
+    use super::collection::{Hero, HeroImages, hero};
+    hero(
+        app,
+        ui,
+        Hero {
+            images: HeroImages {
+                image: image.as_deref(),
+                enlarged: image.as_deref(),
+                ..Default::default()
+            },
+            liked: false,
+            kind: gettext(locale, "Profile"),
+            title: &name,
+            description: None,
+            byline,
+            avatar: None,
+            round: true,
+        },
+    );
+    ui.add_space(16.0);
+    let palette = app.palette;
+    let mut known = Vec::new();
+    if details.is_none() {
+        for list in app.library.playlists.get().into_iter().flatten().chain(
+            app.search
+                .results
+                .get()
+                .and_then(|r| r.playlists.as_ref())
+                .into_iter()
+                .flat_map(|page| &page.items),
+        ) {
+            if list.owned_by(&id)
+                && !list.id.is_empty()
+                && !known
+                    .iter()
+                    .any(|p: &crate::api::models::Playlist| p.id == list.id)
+            {
+                known.push(list.clone());
+            }
+        }
+    }
+    if matches!(state, Loadable::Failed(_)) {
+        ui.horizontal_wrapped(|ui| {
+            ui.weak(gettext(locale, "Spotify could not load the full profile.").as_ref());
+            if theme::soft_button(ui, &palette, None, &gettext(locale, "Retry"), false).clicked() {
+                app.actions
+                    .push(Action::OpenProfile(id.clone(), name.clone()));
+            }
+        });
+    }
+    let lists = details.map_or(known.as_slice(), |data| data.playlists.as_slice());
+    if lists.is_empty() && details.is_some() {
+        ui.weak(gettext(locale, "No public playlists to show.").as_ref());
+        return;
+    }
+    let title = if details.is_some() || lists.is_empty() {
+        gettext(locale, "Public playlists")
+    } else {
+        gettext(locale, "Known playlists")
+    };
+    theme::section_title(ui, &palette, &title);
+    ui.add_space(8.0);
+    if matches!(state, Loadable::Loading) {
+        if lists.is_empty() {
+            let count = (ui.available_width() / (widgets::CARD_WIDTH + widgets::CARD_GAP))
+                .floor()
+                .clamp(1.0, 8.0) as usize;
+            widgets::skeleton_cards(ui, &palette, locale, count, false);
+            return;
+        }
+        widgets::loading_row(ui, &palette, locale);
+    }
+    let mut missing = Vec::new();
+    widgets::grid(ui, |ui| {
+        for list in lists {
+            // Borrow the original playlist unless it needs artwork or a display name.
+            let mut card = std::borrow::Cow::Borrowed(list);
+            if card.images.is_empty()
+                && let Some(cached) = app.profile_cover_source(&list.id)
+            {
+                card.to_mut().images.clone_from(&cached.images);
+            }
+            if card.owner.display_name.is_none()
+                && card.owner.id.as_deref().is_none_or(|owner| owner == id)
+            {
+                card.to_mut().owner.display_name = Some(name.clone());
+            }
+            let visible = playlist_card(app, ui, &card);
+            if visible && card.images.is_empty() && app.needs_profile_cover(&card.id) {
+                missing.push(card.id.clone());
+            }
+        }
+    });
+    if !missing.is_empty() {
+        app.actions.push(Action::ProfileCovers(missing));
+    }
+}
+
+use std::collections::BTreeMap;
+
+fn valid_id(id: &str) -> bool {
+    !matches!(id, "" | "." | "..")
+        && !id.contains(['/', '\\', '?', '#', ':'])
+        && !id.chars().any(char::is_control)
+}
+
+fn profile_id(input: &str) -> Option<String> {
+    let value = input.trim();
+    let id = value.strip_prefix("spotify:user:").or_else(|| {
+        let path = value
+            .strip_prefix("https://open.spotify.com/")?
+            .split(['?', '#'])
+            .next()?;
+        let path = match path.split_once('/') {
+            Some((locale, path)) if locale.starts_with("intl-") => path,
+            _ => path,
+        };
+        let id = path.strip_prefix("user/")?;
+        Some(id.strip_suffix('/').unwrap_or(id))
+    })?;
+    let decoded = urlencoding::decode(id).ok()?;
+    valid_id(&decoded).then(|| decoded.into_owned())
+}
+
+fn matching_profiles<'a>(
+    query: &str,
+    candidates: impl Iterator<Item = (&'a str, &'a str)>,
+) -> Vec<(&'a str, &'a str)> {
+    let needle = query.trim().to_lowercase();
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    let mut matches = BTreeMap::new();
+    for (id, name) in candidates {
+        if !valid_id(id) {
+            continue;
+        }
+        let name = name.trim();
+        if name.to_lowercase().contains(&needle) || id.to_lowercase().contains(&needle) {
+            let entry = matches.entry(id).or_insert(id);
+            if *entry == id && !name.is_empty() {
+                *entry = name;
+            }
+        }
+    }
+    let mut rows: Vec<_> = matches.into_iter().collect();
+    rows.sort_by_cached_key(|(id, name)| {
+        let lower = name.to_lowercase();
+        (
+            lower != needle && id.to_lowercase() != needle,
+            !lower.starts_with(&needle),
+            lower,
+        )
+    });
+    rows
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accepts_shared_links_and_uris() {
+        for input in [
+            "spotify:user:abc",
+            "https://open.spotify.com/user/abc?si=123",
+            "https://open.spotify.com/intl-gb/user/abc/#info",
+        ] {
+            assert_eq!(profile_id(input).as_deref(), Some("abc"));
+        }
+    }
+
+    #[test]
+    fn rejects_non_profiles() {
+        for input in [
+            "spotify:user:",
+            "spotify:user:abc:playlist:xyz",
+            "https://other.com/user/a",
+            "https://open.spotify.com/user/%2E%2E",
+            "spotify:user:a%2Fb",
+        ] {
+            assert_eq!(profile_id(input), None);
+        }
+    }
+
+    #[test]
+    fn finds_names_and_ids_without_merging_different_people() {
+        let people = [
+            ("a", "Zoë B"),
+            ("b", "Zoë"),
+            ("b", "Zoë"),
+            ("c", "Zoë"),
+            ("", "Zoë"),
+        ];
+        assert_eq!(
+            matching_profiles(" ZOË ", people.into_iter()),
+            [("b", "Zoë"), ("c", "Zoë"), ("a", "Zoë B")]
+        );
+        assert_eq!(matching_profiles("A", people.into_iter()), [("a", "Zoë B")]);
+        assert!(matching_profiles(" ", people.into_iter()).is_empty());
+    }
 }

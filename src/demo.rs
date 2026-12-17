@@ -7747,6 +7747,89 @@ mod tests {
     }
 
     #[test]
+    fn search_profile_click_opens_in_motion_music() {
+        use egui::accesskit::{Action as AccessibleAction, Role};
+        let (ctx, mut app) = accessible_app("profile-click");
+        app.open(Page::Search);
+        app.search.filter = SearchFilter::Profiles;
+        app.search.committed = "Alice".into();
+        let mut list = crate::api::models::Playlist::default();
+        list.owner.id = Some("abc123".into());
+        list.owner.display_name = Some("Alice".into());
+        app.library.playlists = Loadable::Loaded(vec![list]);
+        let render = |app: &mut App, events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(900.0, 600.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| crate::ui::search::show(app, ui),
+            );
+            output.textures_delta.clear();
+            output
+                .platform_output
+                .accesskit_update
+                .expect("screen-reader tree")
+        };
+        render(&mut app, vec![]);
+        let tree = render(&mut app, vec![]);
+        let row = accessible_node(&tree, "Alice", Role::Button);
+        app.actions.clear();
+        render(
+            &mut app,
+            vec![accessible_action(row, AccessibleAction::Click, None)],
+        );
+        assert!(
+            app.actions
+                .iter()
+                .any(|a| matches!(a, crate::model::Action::OpenProfile(id, _) if id == "abc123"))
+        );
+        assert!(
+            !app.actions
+                .iter()
+                .any(|a| matches!(a, crate::model::Action::OpenUrl(_)))
+        );
+        let mut playlist = crate::api::models::Playlist {
+            name: "Summer".into(),
+            id: "summer".into(),
+            uri: "spotify:playlist:summer".into(),
+            ..Default::default()
+        };
+        playlist.owner.display_name = Some("Alice".into());
+        let profile = crate::session_reads::ProfileDetails {
+            user: Default::default(),
+            followers: Some(9),
+            following: Some(254),
+            playlist_count: Some(1),
+            playlists: vec![playlist],
+        };
+        app.search.profile = Some(crate::model::ProfileView {
+            id: "abc123".into(),
+            name: "Alice".into(),
+            requested: std::time::Instant::now(),
+            details: Loadable::Loaded(std::sync::Arc::new(profile)),
+        });
+        render(&mut app, vec![]);
+        let tree = render(&mut app, vec![]);
+        let card = accessible_node(&tree, "Summer, By Alice", Role::Button);
+        app.actions.clear();
+        render(
+            &mut app,
+            vec![accessible_action(card, AccessibleAction::Click, None)],
+        );
+        assert!(
+            app.actions.iter().any(
+                |a| matches!(a,crate::model::Action::Open(Page::Playlist(id)) if id=="summer")
+            )
+        );
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn a_search_result_song_plays_on_its_own_not_the_other_results() {
         use egui::accesskit::{Action as AccessibleAction, Role};
         let (ctx, mut app) = accessible_app("search-song-plays-alone");

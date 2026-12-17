@@ -837,6 +837,7 @@ pub enum Command {
     },
     /// Resolve user ids to display names through the streaming session.
     UserNames(Vec<String>),
+    ProfileDetails(String, u64),
     /// Read Spotify's play counts for an album's songs or an artist's
     /// popular songs, by the album's or the artist's URI.
     PlayCounts(String),
@@ -934,6 +935,7 @@ pub struct LyricsRequest {
 }
 
 pub enum Event {
+    ProfileDetails(String, u64, Option<Box<session_reads::ProfileDetails>>),
     /// The folder picked in the local files dialog; `None` when cancelled.
     LocalFilesFolderChosen(Option<std::path::PathBuf>),
     /// The songs in `folder`, by the `spotify:local:` URIs they play for.
@@ -2598,6 +2600,38 @@ impl Worker {
                     }
                 }
                 Command::UserNames(ids) => self.fetch_user_names(ids),
+                Command::ProfileDetails(id, serial) => {
+                    let engine = self.engine.clone();
+                    let events = self.events.clone();
+                    let waker = self.waker.clone();
+                    tokio::spawn(async move {
+                        let details = match engine {
+                            Some(engine) => {
+                                // A stalled session read should not leave the profile waiting for manual retry.
+                                let read = || session_reads::profile_details(engine.session(), &id);
+                                match tokio::time::timeout(
+                                    std::time::Duration::from_secs(5),
+                                    read(),
+                                )
+                                .await
+                                {
+                                    Ok(answer) => answer,
+                                    Err(_) => tokio::time::timeout(
+                                        std::time::Duration::from_secs(7),
+                                        read(),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten(),
+                                }
+                            }
+                            None => None,
+                        };
+                        let _ =
+                            events.send(Event::ProfileDetails(id, serial, details.map(Box::new)));
+                        waker.wake();
+                    });
+                }
                 Command::PlayCounts(uri) => self.fetch_play_counts(uri),
                 Command::FriendActivity(generation) => self.fetch_friend_activity(generation),
                 Command::LoadLikedSongsCache { generation } => {
