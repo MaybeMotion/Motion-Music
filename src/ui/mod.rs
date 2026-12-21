@@ -12,6 +12,7 @@ pub(crate) mod friends;
 pub mod home;
 mod keys;
 pub mod library;
+pub(crate) mod listening;
 pub mod login;
 mod lyrics;
 pub(crate) mod motion;
@@ -43,6 +44,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let ctx = &ctx;
     keys::handle(app, ctx);
+    if listening::active(ctx) && (!app.settings.library_layout() || app.search.focus_requested) {
+        listening::select(ctx, listening::View::Library);
+    }
     for path in winamp::dropped_skins(ctx) {
         app.actions.push(Action::InstallSkin(path));
     }
@@ -79,8 +83,15 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.settings.box_shape,
         app.settings.row_hover,
     );
-    player_bar::show(app, ui);
-    if app.lyrics_fullscreen.is_some() {
+    let drawn_view = listening::view(ctx);
+    let listening =
+        app.settings.library_layout() && app.lyrics_fullscreen.is_none() && listening::active(ctx);
+    if !listening {
+        player_bar::show(app, ui);
+    }
+    if listening {
+        listening::show(app, ui);
+    } else if app.lyrics_fullscreen.is_some() {
         lyrics::fullscreen(app, ui);
     } else {
         if app.settings.sidebar_visible {
@@ -98,6 +109,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         central(app, ui);
         keep_room_for_panels(app, ctx);
     }
+    listening::finish(
+        ui,
+        drawn_view,
+        app.settings.library_layout() && app.lyrics_fullscreen.is_none(),
+    );
     devices::popup(app, ctx);
     dialogs::show(app, ctx);
     update::show(app, ctx);
@@ -323,7 +339,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
             let page = app.page().clone();
             let overview = matches!(
                 page,
-                Page::Home | Page::Search | Page::Settings | Page::Queue
+                Page::Home | Page::Search | Page::Profile(_) | Page::Settings | Page::Queue
             );
             // The wash belongs to the page's hero, so it scrolls away with
             // it. The page's offset is known once it has been laid out, so
@@ -357,6 +373,11 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                     slow_banner(app, ui);
                 }
             }
+            let inset = if app.settings.library_layout() {
+                (ui.available_width() * 0.038).clamp(24.0, 68.0) as i8
+            } else {
+                widgets::PAGE_PADDING as i8
+            };
             let scroll = crate::autoscroll::show(
                 ui,
                 egui::ScrollArea::vertical()
@@ -366,8 +387,8 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                 |ui| {
                     Frame::new()
                         .inner_margin(Margin {
-                            left: widgets::PAGE_PADDING as i8,
-                            right: widgets::PAGE_PADDING as i8,
+                            left: inset,
+                            right: inset,
                             top: 4,
                             bottom: 48,
                         })
@@ -383,6 +404,7 @@ fn central(app: &mut App, ui: &mut egui::Ui) {
                                     Page::TopSongs => collection::top_songs(app, ui),
                                     Page::NewReleases => new_releases::page(app, ui),
                                     Page::Search => search::show(app, ui),
+                                    Page::Profile(_) => search::show_profile(app, ui),
                                     Page::LikedSongs => collection::liked(app, ui),
                                     Page::Albums
                                     | Page::Artists

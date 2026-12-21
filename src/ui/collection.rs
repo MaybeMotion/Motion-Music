@@ -17,10 +17,9 @@ use crate::util;
 
 use super::widgets::{self, TrackRow};
 
-pub(super) enum Avatar {
-    /// The user placeholder, drawn when Spotify gives no picture.
-    Placeholder,
-    Url(String),
+pub(super) struct Avatar {
+    owner_id: Option<String>,
+    url: Option<String>,
 }
 
 pub(super) struct Hero<'a> {
@@ -192,11 +191,29 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 if let Some(avatar) = &hero.avatar {
                     let size = 18.0;
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
-                    let url = match avatar {
-                        Avatar::Placeholder => None,
-                        Avatar::Url(url) => Some(url.as_str()),
-                    };
+                    let target = avatar.owner_id.as_ref().zip(hero.byline.first());
+                    let (rect, response) = ui.allocate_exact_size(
+                        Vec2::splat(size),
+                        if target.is_some() {
+                            Sense::click()
+                        } else {
+                            Sense::hover()
+                        },
+                    );
+                    if let Some((id, (name, _))) = target {
+                        let response = response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .on_hover_text(name);
+                        response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, name.as_str())
+                        });
+                        theme::focus_ring(ui, &response);
+                        if response.clicked() {
+                            app.actions
+                                .push(Action::OpenProfile(id.clone(), name.clone()));
+                        }
+                    }
+                    let url = avatar.url.as_deref();
                     widgets::paint_cover(
                         ui,
                         &palette,
@@ -210,6 +227,15 @@ pub(super) fn hero(app: &mut App, ui: &mut egui::Ui, hero: Hero<'_>) {
                 for (index, (text, page)) in hero.byline.iter().enumerate() {
                     if index > 0 {
                         theme::text(ui, "•", theme::regular(13.5), palette.secondary);
+                    }
+                    if index == 0
+                        && let Some(id) = hero.avatar.as_ref().and_then(|a| a.owner_id.as_ref())
+                    {
+                        if theme::link(ui, text, theme::semibold(13.5), palette.text).clicked() {
+                            app.actions
+                                .push(Action::OpenProfile(id.clone(), text.clone()));
+                        }
+                        continue;
                     }
                     match page {
                         Some(page) => {
@@ -2099,18 +2125,19 @@ fn playlist_hero<'a>(
 ) {
     // The slot always shows: the official app draws the placeholder circle
     // as soon as the page opens, before (and instead of) a picture.
-    let avatar = Some(
-        match playlist
-            .owner
-            .id
-            .as_deref()
+    let owner_id = playlist
+        .owner
+        .id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+    let avatar = Some(Avatar {
+        owner_id: owner_id.map(str::to_owned),
+        url: owner_id
             .and_then(|id| app.user_images.get(id))
-            .and_then(|image| image.as_deref())
-        {
-            Some(url) => Avatar::Url(url.to_string()),
-            None => Avatar::Placeholder,
-        },
-    );
+            .cloned()
+            .flatten(),
+    });
     hero(
         app,
         ui,

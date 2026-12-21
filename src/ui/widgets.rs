@@ -2623,6 +2623,14 @@ pub fn card_row_height(ui: &mut Ui) -> f32 {
     PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD
 }
 
+fn library_sizes(ui: &Ui) -> Option<(f32, f32)> {
+    ui.stack().iter().find_map(|node| {
+        node.tags()
+            .get_downcast::<(f32, f32)>("library-shelves")
+            .copied()
+    })
+}
+
 /// A cover-and-title card for grids and shelves.
 pub fn card(
     ui: &mut Ui,
@@ -2638,14 +2646,15 @@ pub fn card(
         playing,
     } = cover;
     let palette = app.palette;
-    const PAD: f32 = 12.0;
+    let sizes = library_sizes(ui);
+    let pad = if sizes.is_some() { 0.0 } else { 12.0 };
     const TITLE_GAP: f32 = 10.0;
     const SUBTITLE_GAP: f32 = 2.0;
     const BOTTOM_PAD: f32 = 8.0;
-    let image_size = CARD_ART;
+    let image_size = sizes.map_or(CARD_ART, |(side, _)| side);
     let text_width = image_size;
-    let title_font = theme::semibold(14.0);
-    let subtitle_font = theme::regular(12.5);
+    let title_font = theme::semibold(if sizes.is_some() { 15.0 } else { 14.0 });
+    let subtitle_font = theme::regular(if sizes.is_some() { 14.0 } else { 12.5 });
     // Every card reserves the title row and two subtitle rows, whatever its
     // own subtitle needs: a two-line subtitle then sits inside the hover
     // background, and a shelf that mixes one- and two-line subtitles keeps
@@ -2657,8 +2666,9 @@ pub fn card(
         )
     });
     let height =
-        PAD + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
-    let (rect, response) = ui.allocate_exact_size(vec2(CARD_WIDTH, height), Sense::click());
+        pad + image_size + TITLE_GAP + title_row + SUBTITLE_GAP + 2.0 * subtitle_row + BOTTOM_PAD;
+    let (rect, response) =
+        ui.allocate_exact_size(vec2(image_size + pad * 2.0, height), Sense::click());
     response.widget_info(|| {
         egui::WidgetInfo::labeled(
             egui::WidgetType::Button,
@@ -2677,7 +2687,7 @@ pub fn card(
             response.id.with("card-hover"),
             hovered || response.has_focus(),
         );
-        if hover > 0.0 {
+        if hover > 0.0 && sizes.is_none() {
             ui.painter().rect_filled(
                 rect,
                 super::click_fx::corner(ui, f32::from(theme::RADIUS)),
@@ -2686,11 +2696,18 @@ pub fn card(
                     .gamma_multiply(hover * if palette.dark { 0.8 } else { 1.0 }),
             );
         }
-        let image_rect = Rect::from_min_size(rect.min + vec2(PAD, PAD), Vec2::splat(image_size));
+        let image_rect = Rect::from_min_size(rect.min + vec2(pad, pad), Vec2::splat(image_size));
         let radius = if circular {
             image_size / 2.0
         } else {
-            super::click_fx::radius(ui, 6.0)
+            super::click_fx::radius(
+                ui,
+                if app.settings.library_layout() {
+                    11.0
+                } else {
+                    6.0
+                },
+            )
         };
         // The shadow follows the cover's own corners in every box shape.
         let shown = super::click_fx::cover_corner(ui, image_rect, radius);
@@ -2719,7 +2736,7 @@ pub fn card(
             );
             super::flair::sheen(ui.painter(), image_rect, shown, along, hover);
         }
-        let text_left = rect.left() + PAD;
+        let text_left = rect.left() + pad;
         let title_galley = ellipsized(ui, title, title_font, palette.text, text_width, 1);
         let title_rect = Rect::from_min_size(
             pos2(text_left, image_rect.bottom() + TITLE_GAP),
@@ -2801,7 +2818,11 @@ pub fn shelf(
     add_contents: impl FnOnce(&mut Ui),
 ) {
     ui.add_space(8.0);
-    theme::section_title(ui, palette, title);
+    if library_sizes(ui).is_some() {
+        theme::text(ui, title, theme::bold(23.0), palette.text);
+    } else {
+        theme::section_title(ui, palette, title);
+    }
     shelf_cards(ui, id, add_contents);
 }
 
@@ -2815,20 +2836,31 @@ pub fn linked_shelf(
     add_contents: impl FnOnce(&mut Ui),
 ) -> bool {
     ui.add_space(8.0);
-    let clicked = theme::link(ui, title, theme::bold(17.0), palette.text).clicked();
+    let clicked = theme::link(
+        ui,
+        title,
+        theme::bold(if library_sizes(ui).is_some() {
+            23.0
+        } else {
+            17.0
+        }),
+        palette.text,
+    )
+    .clicked();
     shelf_cards(ui, id, add_contents);
     clicked
 }
 
 fn shelf_cards(ui: &mut Ui, id: &str, add_contents: impl FnOnce(&mut Ui)) {
-    ui.add_space(4.0);
+    let sizes = library_sizes(ui);
+    ui.add_space(if sizes.is_some() { 13.0 } else { 4.0 });
     crate::autoscroll::show(
         ui,
         egui::ScrollArea::horizontal().id_salt(id),
         egui::Vec2b::new(true, false),
         |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = CARD_GAP / 2.0;
+                ui.spacing_mut().item_spacing.x = sizes.map_or(CARD_GAP / 2.0, |(_, gap)| gap);
                 add_contents(ui);
             });
         },
@@ -3462,7 +3494,21 @@ pub fn search_field(
     hint: &str,
     width: f32,
 ) -> egui::Response {
-    let height = 34.0;
+    search_input(ui, palette, locale, id, text, hint, width, false)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn search_input(
+    ui: &mut Ui,
+    palette: &Palette,
+    locale: Locale,
+    id: egui::Id,
+    text: &mut String,
+    hint: &str,
+    width: f32,
+    library: bool,
+) -> egui::Response {
+    let height = if library { 39.0 } else { 34.0 };
     let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let has_focus = ui.memory(|memory| memory.has_focus(id));
     let fill = if has_focus {
@@ -3470,11 +3516,12 @@ pub fn search_field(
     } else {
         palette.surface
     };
-    ui.painter().rect_filled(rect, height / 2.0, fill);
+    ui.painter()
+        .rect_filled(rect, if library { 9.0 } else { height / 2.0 }, fill);
     if has_focus {
         ui.painter().rect_stroke(
             rect,
-            height / 2.0,
+            if library { 9.0 } else { height / 2.0 },
             Stroke::new(1.5, palette.text.gamma_multiply(0.6)),
             egui::StrokeKind::Inside,
         );
@@ -3482,7 +3529,14 @@ pub fn search_field(
     let icon_rect =
         Rect::from_center_size(pos2(rect.left() + 18.0, rect.center().y), Vec2::splat(16.0));
     Icon::Search
-        .image(palette.secondary, 16.0)
+        .image(
+            if library {
+                palette.accent
+            } else {
+                palette.secondary
+            },
+            16.0,
+        )
         .paint_at(ui, icon_rect);
     let field_rect = Rect::from_min_max(
         pos2(rect.left() + 34.0, rect.top() + 1.0),

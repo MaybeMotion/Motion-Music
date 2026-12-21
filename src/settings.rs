@@ -452,6 +452,21 @@ macro_rules! choices {
 }
 
 choices! {
+    InterfaceLayout default Motion {
+        Motion => "Motion",
+        Library => "Library",
+    }
+}
+
+choices! {
+    LibraryMode default Dark {
+        Dark => "Dark",
+        Light => "Light",
+        Theme => "Use theme colours",
+    }
+}
+
+choices! {
     /// How the interface's surfaces are drawn.
     InterfaceStyle default Solid {
         /// The theme's colours, as always.
@@ -1076,6 +1091,8 @@ pub struct Settings {
     pub parallax: bool,
     /// A band of light glides across a cover as the pointer moves over it.
     pub cover_sheen: bool,
+    pub interface_layout: InterfaceLayout,
+    pub library_mode: LibraryMode,
     /// Solid colours, or frosted glass over a blurred backdrop.
     pub interface_style: InterfaceStyle,
     pub glass_frost: GlassFrost,
@@ -1318,6 +1335,8 @@ impl Default for Settings {
             sleep_timer_button: true,
             parallax: true,
             cover_sheen: true,
+            interface_layout: InterfaceLayout::Motion,
+            library_mode: LibraryMode::Dark,
             interface_style: InterfaceStyle::Solid,
             glass_frost: GlassFrost::Medium,
             glass_backdrop: GlassBackdrop::AlbumArt,
@@ -1406,6 +1425,18 @@ fn default_buffer_ms() -> u32 {
 }
 
 impl Settings {
+    pub fn library_layout(&self) -> bool {
+        self.interface_layout == InterfaceLayout::Library
+    }
+
+    pub fn library_dark(&self) -> Option<bool> {
+        match (self.interface_layout, self.library_mode) {
+            (InterfaceLayout::Library, LibraryMode::Dark) => Some(true),
+            (InterfaceLayout::Library, LibraryMode::Light) => Some(false),
+            _ => None,
+        }
+    }
+
     /// The starred Motion themes this version carries, in starred order.
     pub fn favourite_theme_list(&self) -> Vec<crate::theme::MotionTheme> {
         known_themes(&self.favourite_themes)

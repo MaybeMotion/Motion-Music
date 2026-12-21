@@ -50,7 +50,11 @@ pub(crate) fn end_tint_session(ctx: &egui::Context) {
 
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
-    let fill = eased_fill(ui.ctx(), palette.panel, app.now_playing_tint());
+    let fill = if app.settings.library_layout() {
+        palette.panel
+    } else {
+        eased_fill(ui.ctx(), palette.panel, app.now_playing_tint())
+    };
     egui::Panel::bottom("player-bar")
         .exact_size(theme::PLAYER_BAR_HEIGHT)
         .resizable(false)
@@ -65,52 +69,54 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let now = app.now_playing();
             // The whole bar, margins included, behind everything else.
             let behind = rect.expand2(vec2(16.0, 0.0));
-            if let Some(stops) = app.background_gradient() {
-                let stops = stops.map(|stop| stop.gamma_multiply(0.45));
-                theme::paint_theme_gradient(ui, behind, stops, 0);
-            }
-            // The stage, when open, draws the visualizer big instead.
-            if !app.visualiser_stage && visualizer(app, ui, behind, now.as_ref(), false) {
-                theme::visualiser_frame(ui.ctx(), app.visualiser_fps());
-            }
-            // Its empty space is the visualizer's control, as Winamp's
-            // visualizer was: a click moves to the next mode. The controls
-            // drawn after it take their own clicks.
-            if app.settings.player_bar_vis_click {
-                let empty = ui.interact(
-                    behind,
-                    ui.id().with("player-bar-visualizer"),
-                    Sense::click(),
-                );
-                // An open tooltip stays while the pointer is inside its widget's
-                // rect, and this one spans the bar: offer it only while the empty
-                // space itself is hovered, not the controls over it.
-                let empty = if empty.hovered() {
-                    empty.on_hover_text_at_pointer(gettext(
-                        app.locale,
-                        "Click to change the visualizer",
-                    ))
-                } else {
-                    empty
-                };
-                if empty.clicked() {
-                    app.actions.push(Action::CyclePlayerBarVis);
+            if !app.settings.library_layout() {
+                if let Some(stops) = app.background_gradient() {
+                    let stops = stops.map(|stop| stop.gamma_multiply(0.45));
+                    theme::paint_theme_gradient(ui, behind, stops, 0);
                 }
+                // The stage, when open, draws the visualizer big instead.
+                if !app.visualiser_stage && visualizer(app, ui, behind, now.as_ref(), false) {
+                    theme::visualiser_frame(ui.ctx(), app.visualiser_fps());
+                }
+                // Its empty space is the visualizer's control, as Winamp's
+                // visualizer was: a click moves to the next mode. The controls
+                // drawn after it take their own clicks.
+                if app.settings.player_bar_vis_click {
+                    let empty = ui.interact(
+                        behind,
+                        ui.id().with("player-bar-visualizer"),
+                        Sense::click(),
+                    );
+                    // An open tooltip stays while the pointer is inside its widget's
+                    // rect, and this one spans the bar: offer it only while the empty
+                    // space itself is hovered, not the controls over it.
+                    let empty = if empty.hovered() {
+                        empty.on_hover_text_at_pointer(gettext(
+                            app.locale,
+                            "Click to change the visualizer",
+                        ))
+                    } else {
+                        empty
+                    };
+                    if empty.clicked() {
+                        app.actions.push(Action::CyclePlayerBarVis);
+                    }
+                }
+                let clock = ui.input(|input| input.time);
+                let reduced = crate::motion::reduced(ui.ctx());
+                let pulse = beat_pulse(app, ui, now.as_ref())
+                    * speaker_fade(app, now.as_ref(), clock, reduced);
+                if pulse > 0.01 {
+                    paint_pulse_glow(
+                        ui.painter(),
+                        behind,
+                        rect.top(),
+                        &visualiser_palette(app, None),
+                        pulse * app.settings.beat_pulse_strength.amount(),
+                    );
+                }
+                desktop_audio_badge(app, ui, behind);
             }
-            let clock = ui.input(|input| input.time);
-            let reduced = crate::motion::reduced(ui.ctx());
-            let pulse =
-                beat_pulse(app, ui, now.as_ref()) * speaker_fade(app, now.as_ref(), clock, reduced);
-            if pulse > 0.01 {
-                paint_pulse_glow(
-                    ui.painter(),
-                    behind,
-                    rect.top(),
-                    &visualiser_palette(app, None),
-                    pulse * app.settings.beat_pulse_strength.amount(),
-                );
-            }
-            desktop_audio_badge(app, ui, behind);
             ui.painter().hline(
                 rect.x_range(),
                 rect.top() + 0.5,
@@ -130,7 +136,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // is sized to its content and centred on the bar's midline.
             now_playing_block(app, ui, left, now.as_ref());
 
-            transport(app, ui, now.as_ref(), center);
+            transport(app, ui, now.as_ref(), center, palette, false);
 
             let right_band =
                 Rect::from_min_size(pos2(rect.right() - side, cy - 15.0), vec2(side, 30.0));
@@ -1813,10 +1819,15 @@ fn now_playing_block(app: &mut App, ui: &mut egui::Ui, region: Rect, now: Option
         pos2(cover_rect.right() - 10.0, cover_rect.top() + 10.0),
         Vec2::splat(18.0),
     );
-    let offer_expand = art_available && !app.settings.art_expanded && app.settings.sidebar_visible;
+    let offer_expand = !app.settings.library_layout()
+        && art_available
+        && !app.settings.art_expanded
+        && app.settings.sidebar_visible;
     let over_expand = offer_expand && ui.rect_contains_pointer(expand_rect);
     if cover_response.clicked() && !over_expand {
-        if let Some(id) = &now.album_id {
+        if app.settings.library_layout() {
+            super::listening::select(ui.ctx(), super::listening::View::Stage);
+        } else if let Some(id) = &now.album_id {
             app.actions.push(Action::Open(Page::Album(id.clone())));
         } else if let Some(id) = &now.show_id {
             app.actions.push(Action::Open(Page::Show(id.clone())));
@@ -2023,8 +2034,14 @@ fn transport_width() -> f32 {
     TRANSPORT_WIDTHS.iter().sum::<f32>() + TRANSPORT_GAP * 4.0
 }
 
-fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region: Rect) {
-    let palette = app.palette;
+pub(super) fn transport(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    now: Option<&NowPlaying>,
+    region: Rect,
+    palette: theme::Palette,
+    wide: bool,
+) {
     // Everything here is placed with explicit rects: egui's implicit rows
     // centre each widget in the row height known when it is added, which
     // left earlier icons riding high next to the play disc.
@@ -2046,11 +2063,28 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
         palette.dim
     };
 
-    let widths = TRANSPORT_WIDTHS;
-    let mut x = region.center().x - transport_width() / 2.0;
+    let library = app.settings.library_layout();
+    let widths = if wide {
+        [36.0, 42.0, 56.0, 42.0, 36.0]
+    } else if library {
+        [32.0, 36.0, 44.0, 36.0, 32.0]
+    } else {
+        TRANSPORT_WIDTHS
+    };
+    let gap = if wide {
+        ((region.width() - widths.iter().sum::<f32>()) / 4.0).max(2.0)
+    } else if library {
+        ((region.width() - 180.0) / 4.0).clamp(2.0, 18.0)
+    } else {
+        TRANSPORT_GAP
+    };
+    let mut x = region.center().x - (widths.iter().sum::<f32>() + 4.0 * gap) / 2.0;
     let mut slot = |width: f32| {
-        let rect = Rect::from_center_size(pos2(x + width / 2.0, cy), vec2(width, 36.0));
-        x += width + TRANSPORT_GAP;
+        let rect = Rect::from_center_size(
+            pos2(x + width / 2.0, cy),
+            vec2(width, if wide { 55.0 } else { 36.0 }),
+        );
+        x += width + gap;
         rect
     };
     let centered = |ui: &mut egui::Ui, rect: Rect| {
@@ -2091,8 +2125,14 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     if theme::icon_button(
         &mut cell,
         Icon::SkipBackFilled,
-        18.0,
-        dim,
+        if wide {
+            30.0
+        } else if library {
+            23.0
+        } else {
+            18.0
+        },
+        if library { palette.text } else { dim },
         palette.text,
         &gettext(app.locale, "Previous"),
     )
@@ -2102,7 +2142,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 
     let disc = slot(widths[2]);
-    let pulse = if app.settings.beat_pulse {
+    let pulse = if !app.settings.library_layout() && app.settings.beat_pulse {
         app.beat.pulse(ui.input(|input| input.time))
     } else {
         0.0
@@ -2146,29 +2186,34 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
             palette.text
         };
         let mut cell = centered(ui, disc);
-        let colours = visualiser_palette(app, None);
-        if theme::play_button(
-            &mut cell,
-            app.settings.play_button,
-            icon,
-            36.0,
-            palette.text,
-            hover,
-            // Opaque even when glass makes the window see-through.
-            if app.settings.interface_style == crate::settings::InterfaceStyle::Glass {
-                app.solid_palette.window
-            } else {
-                palette.window
-            },
-            &colours,
-            &if playing {
-                gettext(app.locale, "Pause")
-            } else {
-                gettext(app.locale, "Play")
-            },
-        )
-        .clicked()
-        {
+        let tooltip = gettext(app.locale, if playing { "Pause" } else { "Play" });
+        let play = if library {
+            theme::icon_button(
+                &mut cell,
+                icon,
+                if wide { 43.0 } else { 30.0 },
+                palette.text,
+                palette.secondary,
+                &tooltip,
+            )
+        } else {
+            theme::play_button(
+                &mut cell,
+                app.settings.play_button,
+                icon,
+                36.0,
+                palette.text,
+                hover,
+                if app.settings.interface_style == crate::settings::InterfaceStyle::Glass {
+                    app.solid_palette.window
+                } else {
+                    palette.window
+                },
+                &visualiser_palette(app, None),
+                &tooltip,
+            )
+        };
+        if play.clicked() {
             app.actions.push(Action::TogglePlay);
         }
     }
@@ -2177,8 +2222,14 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     if theme::icon_button(
         &mut cell,
         Icon::SkipForwardFilled,
-        18.0,
-        dim,
+        if wide {
+            30.0
+        } else if library {
+            23.0
+        } else {
+            18.0
+        },
+        if library { palette.text } else { dim },
         palette.text,
         &gettext(app.locale, "Next"),
     )
@@ -2220,7 +2271,7 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
 
     // Progress row, just below the buttons (disc bottom + 6px gap + half of
     // the time text's line height).
-    let row_cy = cy + 31.0;
+    let row_cy = cy + if wide { 54.0 } else { 31.0 };
     let slider_width = (region.width() - 120.0).clamp(120.0, 620.0);
     let (position, duration) = now
         .map(|now| (now.position_ms, now.duration_ms))
@@ -2254,7 +2305,11 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     } else {
         0.0
     };
-    let seek_colours = visualiser_palette(app, None);
+    let seek_colours = if library {
+        vec![palette.secondary, palette.secondary]
+    } else {
+        visualiser_palette(app, None)
+    };
     match super::widgets::seek_slider(
         &mut slider_ui,
         &palette,
@@ -2262,7 +2317,11 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
         &gettext(app.locale, "Playback position (%)"),
         fraction,
         slider_width,
-        app.settings.seek_style,
+        if library {
+            crate::settings::SeekStyle::Classic
+        } else {
+            app.settings.seek_style
+        },
         &seek_colours,
     ) {
         SliderEvent::Dragging(value) => app.seek_preview = Some(value),
@@ -2306,9 +2365,13 @@ fn transport(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, region:
     }
 }
 
-fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
-    let palette = app.palette;
-    ui.spacing_mut().item_spacing.x = 6.0;
+pub(super) fn volume_controls(
+    app: &mut App,
+    ui: &mut egui::Ui,
+    now: Option<&NowPlaying>,
+    palette: theme::Palette,
+    length: f32,
+) {
     let volume = now
         .map(|now| now.volume_percent)
         .unwrap_or_else(|| crate::app::volume_to_percent(app.local.volume));
@@ -2327,7 +2390,7 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             egui::Id::new("volume-slider"),
             &gettext(app.locale, "Volume (%)"),
             shown as f32 / 100.0,
-            92.0,
+            length,
             Some(0.05),
         ) {
             SliderEvent::Dragging(value) => {
@@ -2379,6 +2442,11 @@ fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_
             "This device's volume can't be changed from Motion Music",
         ));
     }
+}
+fn extras(app: &mut App, ui: &mut egui::Ui, now: Option<&NowPlaying>, transport_right: f32) {
+    let palette = app.palette;
+    ui.spacing_mut().item_spacing.x = 6.0;
+    volume_controls(app, ui, now, palette, 92.0);
     ui.add_space(4.0);
     let remote = now.is_some_and(|now| !now.local);
     // Playing elsewhere, the button shows that device's own icon.

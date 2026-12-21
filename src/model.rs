@@ -113,6 +113,7 @@ pub enum Page {
     /// The songs of the latest releases from followed artists.
     NewReleases,
     Search,
+    Profile(String),
     LikedSongs,
     Albums,
     Artists,
@@ -138,6 +139,7 @@ impl Page {
             Page::TopSongs => "top-songs".into(),
             Page::NewReleases => "new-releases".into(),
             Page::Search => "search".into(),
+            Page::Profile(id) => format!("profile:{id}"),
             Page::LikedSongs => "liked".into(),
             Page::Albums => "albums".into(),
             Page::Artists => "artists".into(),
@@ -171,6 +173,7 @@ impl Page {
             other => {
                 let (kind, id) = other.split_once(':')?;
                 match kind {
+                    "profile" if !id.trim().is_empty() => Page::Profile(id.into()),
                     "playlist" => Page::Playlist(id.into()),
                     "album" => Page::Album(id.into()),
                     "artist" => Page::Artist(id.into()),

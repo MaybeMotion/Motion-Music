@@ -205,6 +205,60 @@ fn nav_button(
     }
 }
 
+pub(super) fn global_search(app: &mut App, ui: &mut egui::Ui, search_width: f32) {
+    let locale = app.locale;
+    let palette = app.palette;
+    let id = egui::Id::new("global-search");
+    let before = app.search.query.clone();
+    let selected = egui::TextEdit::load_state(ui.ctx(), id)
+        .and_then(|state| state.cursor.char_range())
+        .is_some_and(|range| !range.is_empty());
+    let response = super::widgets::search_input(
+        ui,
+        &palette,
+        app.locale,
+        id,
+        &mut app.search.query,
+        &gettext(
+            locale,
+            if app.settings.library_layout() {
+                "Search music"
+            } else {
+                "What do you want to play?"
+            },
+        ),
+        search_width,
+        app.settings.library_layout(),
+    );
+    if app.search.focus_requested {
+        app.search.focus_requested = false;
+        response.request_focus();
+    }
+    // Clear empties the field and hands it focus in the same frame.
+    // Neither should leave the page: only typing a query does.
+    let cleared = app.search.query.is_empty() && !before.is_empty();
+    if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
+        app.actions.push(Action::Open(Page::Search));
+    }
+    if app.search.query != before {
+        // Typing over a selection, or emptying the field, starts a
+        // new query rather than editing the last one.
+        if selected || app.search.query.is_empty() {
+            app.actions.push(Action::EndSearchRun);
+        }
+        app.search.typed_at = Some(std::time::Instant::now());
+        if !cleared && !matches!(app.page(), Page::Search) {
+            app.actions.push(Action::Open(Page::Search));
+        }
+    }
+    if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
+        let query = app.search.query.clone();
+        app.actions.push(Action::Search(query));
+    }
+    if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+        response.surrender_focus();
+    }
+}
 pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
     let locale = app.locale;
@@ -356,47 +410,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.ctx().data_mut(|data| data.insert_temp(lead_id(), lead));
             let fit = topbar_fit(search_room, controls, badges(true), badges(false));
             let search_width = fit.search;
-            let id = egui::Id::new("global-search");
-            let before = app.search.query.clone();
-            let selected = egui::TextEdit::load_state(ui.ctx(), id)
-                .and_then(|state| state.cursor.char_range())
-                .is_some_and(|range| !range.is_empty());
-            let response = super::widgets::search_field(
-                ui,
-                &palette,
-                app.locale,
-                id,
-                &mut app.search.query,
-                &gettext(locale, "What do you want to play?"),
-                search_width,
-            );
-            if app.search.focus_requested {
-                app.search.focus_requested = false;
-                response.request_focus();
-            }
-            // Clear empties the field and hands it focus in the same frame.
-            // Neither should leave the page: only typing a query does.
-            let cleared = app.search.query.is_empty() && !before.is_empty();
-            if response.gained_focus() && !cleared && !matches!(app.page(), Page::Search) {
-                app.actions.push(Action::Open(Page::Search));
-            }
-            if app.search.query != before {
-                // Typing over a selection, or emptying the field, starts a
-                // new query rather than editing the last one.
-                if selected || app.search.query.is_empty() {
-                    app.actions.push(Action::EndSearchRun);
-                }
-                app.search.typed_at = Some(std::time::Instant::now());
-                if !cleared && !matches!(app.page(), Page::Search) {
-                    app.actions.push(Action::Open(Page::Search));
-                }
-            }
-            if response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                let query = app.search.query.clone();
-                app.actions.push(Action::Search(query));
-            }
-            if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
-                response.surrender_focus();
+            if !app.settings.library_layout() || !app.settings.sidebar_visible {
+                global_search(app, ui, search_width);
+            } else {
+                let room=(search_room-controls-badges(fit.labels)-ITEM_SPACING).max(0.0);
+                let offset=(ui.ctx().content_rect().center().x-121.0-ui.cursor().left()).clamp(0.0,(room-242.0).max(0.0));
+                if offset>ITEM_SPACING {ui.add_space(offset-ITEM_SPACING);}
+                super::listening::tabs(ui,app,super::listening::View::Library,room-offset);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {

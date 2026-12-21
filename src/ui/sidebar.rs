@@ -956,6 +956,7 @@ fn playlist_entry(
 
 fn nav_row(
     ui: &mut egui::Ui,
+    library: bool,
     palette: &Palette,
     icon: Icon,
     label: &str,
@@ -983,12 +984,17 @@ fn nav_row(
         }
         let icon_rect =
             Rect::from_center_size(pos2(rect.left() + 22.0, rect.center().y), Vec2::splat(22.0));
-        icon.image(color, 22.0).paint_at(ui, icon_rect);
+        let icon_color = if library { palette.accent } else { color };
+        icon.image(icon_color, 22.0).paint_at(ui, icon_rect);
         ui.painter().text(
             pos2(rect.left() + 46.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
             label,
-            theme::bold(15.0),
+            if library && !active {
+                theme::regular(15.0)
+            } else {
+                theme::bold(15.0)
+            },
             color,
         );
     }
@@ -1000,6 +1006,146 @@ fn nav_row(
     response
 }
 
+fn library_navigation(app: &mut App, ui: &mut egui::Ui, manage: egui::Id) {
+    let palette = app.palette;
+    let page = app.page().clone();
+    let locale = app.locale;
+    ui.spacing_mut().item_spacing.y = 2.0;
+    for (icon, label, to) in [
+        (Icon::House, "Home", Page::Home),
+        (Icon::Music, "Top Songs", Page::TopSongs),
+        (Icon::Heart, "Favourites", Page::LikedSongs),
+        (Icon::Disc, "Albums", Page::Albums),
+        (Icon::Users, "Artists", Page::Artists),
+        (Icon::Mic, "Podcasts", Page::Podcasts),
+        (Icon::Sparkles, "My Wrapped", Page::Wrapped),
+    ] {
+        if nav_row(
+            ui,
+            true,
+            &palette,
+            icon,
+            &gettext(locale, label),
+            page == to,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::Open(to));
+        }
+    }
+    ui.add_space(16.0);
+    ui.horizontal(|ui| {
+        ui.add_space(10.0);
+        theme::text(
+            ui,
+            gettext(locale, "Playlists"),
+            theme::semibold(13.0),
+            palette.secondary,
+        );
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if ui
+                .link(
+                    egui::RichText::new(gettext(locale, "Manage").as_ref())
+                        .size(13.0)
+                        .color(palette.accent),
+                )
+                .clicked()
+            {
+                ui.data_mut(|d| d.insert_temp(manage, true));
+            }
+        });
+    });
+    ui.add_space(6.0);
+    let mut entries = Vec::new();
+    let sort = selected_sort(app, Filter::Playlists);
+    playlist_rows(app, sort, "", &mut entries);
+    order_entries(app, Filter::Playlists, sort, &mut entries);
+    entries.retain(|e| !e.liked);
+    let playing = app.playing_context_uri();
+    egui::ScrollArea::vertical()
+        .id_salt("library-shortcuts")
+        .auto_shrink([false, false])
+        .show_rows(ui, 46.0, entries.len(), |ui, range| {
+            for i in range {
+                let entry = &entries[i];
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::click());
+                let active = entry.folder.is_none() && entry.page == page;
+                if active || response.hovered() {
+                    ui.painter().rect_filled(
+                        rect,
+                        8.0,
+                        if active {
+                            palette.surface_active
+                        } else {
+                            palette.surface_hover
+                        },
+                    );
+                }
+                let art = Rect::from_min_size(
+                    pos2(
+                        rect.left() + 10.0 + 12.0 * entry.depth.min(3) as f32,
+                        rect.center().y - 15.0,
+                    ),
+                    Vec2::splat(30.0),
+                );
+                if let Some((_, collapsed, _)) = &entry.folder {
+                    theme::paint_icon(
+                        ui,
+                        if *collapsed {
+                            Icon::ChevronRight
+                        } else {
+                            Icon::ChevronDown
+                        },
+                        art,
+                        16.0,
+                        palette.accent,
+                    );
+                } else {
+                    super::widgets::paint_cover(
+                        ui,
+                        &palette,
+                        entry.image.as_deref(),
+                        art,
+                        5.0,
+                        Icon::Music,
+                        Some(app.backend.art()),
+                    );
+                }
+                let color = if playing.as_deref() == Some(entry.uri.as_str()) {
+                    palette.accent
+                } else {
+                    palette.text
+                };
+                let name = super::widgets::ellipsized(
+                    ui,
+                    &entry.name,
+                    theme::regular(14.0),
+                    color,
+                    (rect.right() - art.right() - 16.0).max(1.0),
+                    1,
+                );
+                ui.painter().galley(
+                    pos2(art.right() + 10.0, rect.center().y - name.size().y / 2.0),
+                    name,
+                    color,
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::WidgetType::Button, true, entry.name.as_str())
+                });
+                finish_entry_interaction(
+                    app,
+                    ui,
+                    &response,
+                    entry,
+                    false,
+                    sort == LibrarySort::Local,
+                    true,
+                );
+            }
+        });
+}
+
 /// Draw Library navigation, shelf controls, search, and the visible rows.
 /// Playlist ownership and text filters are applied before ordering and pin placement.
 fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
@@ -1007,8 +1153,39 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     let page = app.page().clone();
     let locale = app.locale;
     ui.add_space(4.0);
+    let library = app.settings.library_layout();
+    if library {
+        let manage_id = ui.make_persistent_id("manage-library");
+        let manage = ui.data(|d| d.get_temp::<bool>(manage_id)).unwrap_or(false);
+        ui.add_space(9.0);
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(33.0), Sense::hover());
+            theme::logo(ui, mark.center(), 32.0);
+            theme::text(ui, "Motion Music", theme::bold(18.0), palette.text);
+        });
+        ui.add_space(22.0);
+        super::topbar::global_search(app, ui, ui.available_width());
+        ui.add_space(17.0);
+        if !manage {
+            library_navigation(app, ui, manage_id);
+            return;
+        }
+        if theme::soft_button(
+            ui,
+            &palette,
+            Some(Icon::ChevronLeft),
+            &gettext(locale, "Done"),
+            false,
+        )
+        .clicked()
+        {
+            ui.data_mut(|d| d.insert_temp(manage_id, false));
+        }
+    }
     if nav_row(
         ui,
+        library,
         &palette,
         Icon::House,
         &gettext(locale, "Home"),
@@ -1020,6 +1197,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
     }
     if nav_row(
         ui,
+        library,
         &palette,
         Icon::Search,
         &gettext(locale, "Search"),
@@ -1033,6 +1211,7 @@ fn contents(app: &mut App, ui: &mut egui::Ui, grid_art: Option<Rect>) {
         .push_id("my-wrapped-navigation", |ui| {
             nav_row(
                 ui,
+                library,
                 &palette,
                 Icon::Sparkles,
                 &gettext(locale, "My Wrapped"),

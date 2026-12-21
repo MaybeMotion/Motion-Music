@@ -18,10 +18,6 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         recent(app, ui);
         return;
     }
-    if app.search.profile.is_some() {
-        show_profile(app, ui);
-        return;
-    }
     ui.add_space(4.0);
     let labels: Vec<_> = SearchFilter::ALL
         .iter()
@@ -943,24 +939,35 @@ fn profile_row(app: &App, ui: &mut egui::Ui, id: &str, name: &str) -> egui::Resp
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
-fn show_profile(app: &mut App, ui: &mut egui::Ui) {
+pub(crate) fn show_profile(app: &mut App, ui: &mut egui::Ui) {
     let Some(view) = &app.search.profile else {
         return;
     };
     let palette = &app.palette;
     let locale = app.locale;
-    if theme::soft_button(
-        ui,
-        palette,
-        Some(Icon::ChevronLeft),
-        &gettext(locale, "Back to results"),
-        false,
-    )
-    .clicked()
-    {
-        app.actions.push(Action::Back);
+    let previous = app
+        .history_index
+        .checked_sub(1)
+        .and_then(|i| app.history.get(i));
+    if let Some(previous) = previous {
+        let label = match previous {
+            Page::Playlist(_) => "Back to playlist",
+            Page::Search => "Back to results",
+            _ => "Back",
+        };
+        if theme::soft_button(
+            ui,
+            palette,
+            Some(Icon::ChevronLeft),
+            &gettext(locale, label),
+            false,
+        )
+        .clicked()
+        {
+            app.actions.push(Action::Back);
+        }
+        ui.add_space(18.0);
     }
-    ui.add_space(18.0);
     let id = view.id.clone();
     let name = app
         .user_names

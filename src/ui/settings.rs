@@ -1184,6 +1184,56 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
     }
 
+    let interface = gettext(locale, "Interface");
+    let interface_rows = [
+        RowText::new(
+            gettext(locale, "Layout"),
+            gettext(
+                locale,
+                "Library adds an Apple Music-inspired Home, sidebar and player. Motion restores the original layout.",
+            ),
+        ),
+        RowText::new(
+            gettext(locale, "Library mode"),
+            gettext(
+                locale,
+                "Choose dark or light, or use your saved colour theme and accent. Switching layouts keeps your theme.",
+            ),
+        ),
+    ];
+    if section_matches(&needle, &interface, &interface_rows) {
+        use crate::settings::{InterfaceLayout, LibraryMode};
+        any_visible = true;
+        section(ui, &palette, &interface, |ui| {
+            changed |= choice_row(
+                ui,
+                &palette,
+                &needle,
+                &interface,
+                &interface_rows[0],
+                &InterfaceLayout::ALL
+                    .iter()
+                    .map(|&v| (v, v.label(locale)))
+                    .collect::<Vec<_>>(),
+                &mut app.settings.interface_layout,
+            );
+            ui.add_enabled_ui(app.settings.library_layout(), |ui| {
+                changed |= choice_row(
+                    ui,
+                    &palette,
+                    &needle,
+                    &interface,
+                    &interface_rows[1],
+                    &LibraryMode::ALL
+                        .iter()
+                        .map(|&v| (v, v.label(locale)))
+                        .collect::<Vec<_>>(),
+                    &mut app.settings.library_mode,
+                );
+            });
+        });
+    }
+
     let appearance = gettext(locale, "Appearance");
     let theme_title = gettext(locale, "Theme");
     let theme_guide = gettext(locale, "How to make a theme");

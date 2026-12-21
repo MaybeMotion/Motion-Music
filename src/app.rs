@@ -3035,7 +3035,7 @@ impl App {
                     self.load_new_release_page(true);
                 }
             }
-            Page::Search => {}
+            Page::Search | Page::Profile(_) => {}
             Page::LikedSongs => {
                 if !self.liked_songs.cache_checked {
                     self.ensure_liked_songs();
@@ -4620,6 +4620,11 @@ impl App {
     }
 
     fn theme_preference(&self) -> egui::ThemePreference {
+        match self.settings.library_dark() {
+            Some(true) => return egui::ThemePreference::Dark,
+            Some(false) => return egui::ThemePreference::Light,
+            None => {}
+        }
         // One palette fixes light or dark; Follow system's light and dark
         // palettes keep following the system.
         if let Some(palette) = self.settings.fixed_palette() {
@@ -4676,7 +4681,10 @@ impl App {
             }
         });
         // The listener's own accent, then glass, over whatever theme.
-        let palette = theme::with_accent(palette, self.settings.custom_accent);
+        let palette = match self.settings.library_dark() {
+            Some(dark) => Palette::library(dark),
+            None => theme::with_accent(palette, self.settings.custom_accent),
+        };
         self.solid_palette = palette;
         let palette = match self.settings.interface_style {
             crate::settings::InterfaceStyle::Glass => {
@@ -5518,6 +5526,28 @@ impl App {
     }
 
     pub fn ensure_loaded(&mut self, page: Page) {
+        // History can revisit a profile without another click on its owner.
+        if self.page() == &page {
+            if let Page::Profile(id) = &page {
+                if self.search.profile.as_ref().is_none_or(|p| p.id != *id) {
+                    let name = self
+                        .user_names
+                        .get(id)
+                        .and_then(Clone::clone)
+                        .or_else(|| {
+                            self.search
+                                .preview_profile
+                                .as_ref()
+                                .filter(|p| p.id == *id)
+                                .map(|p| p.name.clone())
+                        })
+                        .unwrap_or_else(|| id.clone());
+                    self.load_profile(id.clone(), name);
+                }
+            } else if let Some(profile) = self.search.profile.take() {
+                self.search.preview_profile = Some(profile);
+            }
+        }
         if !self.is_connected() {
             return;
         }
@@ -5547,7 +5577,7 @@ impl App {
                     self.load_new_release_page(false);
                 }
             }
-            Page::Search => {}
+            Page::Search | Page::Profile(_) => {}
             Page::LikedSongs => self.ensure_liked_songs(),
             Page::Albums => {
                 if self.network_reachable && !self.library.albums.loaded_once {
@@ -6819,6 +6849,17 @@ impl App {
         {
             self.search.results = Loadable::Failed(self.search.error.clone().unwrap());
         }
+    }
+
+    fn load_profile(&mut self, id: String, name: String) {
+        // A delayed search submission would clear the profile we just opened.
+        self.search.typed_at = None;
+        let preview = self.search.preview_profile.take().filter(|p| {
+            p.id == id
+                && p.requested.elapsed() < std::time::Duration::from_secs(120)
+                && !matches!(p.details, Loadable::Failed(_))
+        });
+        self.search.profile = Some(preview.unwrap_or_else(|| self.start_profile(id, name)));
     }
 
     fn start_profile(&mut self, id: String, name: String) -> ProfileView {
@@ -8922,7 +8963,6 @@ impl App {
 
     pub fn can_go_back(&self) -> bool {
         self.history_index > 0
-            || (matches!(self.page(), Page::Search) && self.search.profile.is_some())
     }
 
     pub fn can_go_forward(&self) -> bool {
@@ -11299,10 +11339,7 @@ impl App {
                 self.actions.push(Action::ShowWindow);
             }
             Action::Back => {
-                if matches!(self.page(), Page::Search) && self.search.profile.is_some() {
-                    self.search.preview_profile = self.search.profile.take();
-                    crate::ui::motion::hint_direction(ctx, true);
-                } else if self.can_go_back() {
+                if self.can_go_back() {
                     crate::ui::motion::hint_direction(ctx, true);
                     self.pending_link = None;
                     self.prerelease_request = None;
@@ -12022,12 +12059,8 @@ impl App {
                 }
             }
             Action::OpenProfile(id, name) => {
-                let preview = self.search.preview_profile.take().filter(|p| {
-                    p.id == id
-                        && p.requested.elapsed() < std::time::Duration::from_secs(120)
-                        && !matches!(p.details, Loadable::Failed(_))
-                });
-                self.search.profile = Some(preview.unwrap_or_else(|| self.start_profile(id, name)));
+                self.load_profile(id.clone(), name);
+                self.open(Page::Profile(id));
             }
             Action::FocusSearch => {
                 self.search.focus_requested = true;
@@ -22297,6 +22330,44 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    #[test]
+    fn library_layout_keeps_the_saved_theme_and_accent() {
+        use crate::settings::{InterfaceLayout, LibraryMode};
+        let mut app = test_app("library-layout");
+        let ctx = egui::Context::default();
+        let accent = Some([71, 119, 213]);
+        app.settings.custom_accent = accent;
+        app.apply(Action::SetTheme(ThemeChoice::Light), &ctx);
+        let original = app.palette;
+        assert!(!app.settings.library_layout());
+        assert_eq!(app.settings.library_mode, LibraryMode::Dark);
+        app.settings.interface_layout = InterfaceLayout::Library;
+        for mode in [LibraryMode::Dark, LibraryMode::Light, LibraryMode::Theme] {
+            app.settings.library_mode = mode;
+            app.apply(Action::SettingsChanged, &ctx);
+            app.apply_theme(&ctx);
+            let saved = serde_json::to_vec(&app.settings).unwrap();
+            let restored: crate::settings::Settings = serde_json::from_slice(&saved).unwrap();
+            assert!(restored.library_layout());
+            assert_eq!(restored.library_mode, mode);
+            assert_eq!(restored.theme, ThemeChoice::Light);
+            assert_eq!(restored.custom_accent, accent);
+            assert_eq!(ctx.theme() == egui::Theme::Dark, mode == LibraryMode::Dark);
+            match mode {
+                LibraryMode::Theme => assert_eq!(app.palette, original),
+                _ => assert_eq!(
+                    app.palette,
+                    crate::theme::Palette::library(mode == LibraryMode::Dark)
+                ),
+            }
+        }
+        app.settings.library_mode = LibraryMode::Dark;
+        app.settings.interface_layout = InterfaceLayout::Motion;
+        app.apply(Action::SettingsChanged, &ctx);
+        app.apply_theme(&ctx);
+        assert_eq!(app.palette, original);
     }
 
     #[test]

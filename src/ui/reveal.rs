@@ -488,6 +488,22 @@ impl Snapshot {
 }
 
 impl Picture {
+    pub(super) fn fade_out(&self, ui: &egui::Ui, opacity: f32, offset: Vec2) {
+        for primitive in self.meshes.iter() {
+            let Primitive::Mesh(mesh) = &primitive.primitive else {
+                continue;
+            };
+            let mut mesh = mesh.clone();
+            for vertex in &mut mesh.vertices {
+                vertex.pos += offset;
+                vertex.color = vertex.color.gamma_multiply(opacity);
+            }
+            ui.painter()
+                .with_clip_rect(primitive.clip_rect.translate(offset).intersect(self.rect))
+                .add(Shape::mesh(mesh));
+        }
+    }
+
     pub(super) fn opaque(&self) -> bool {
         self.opaque
     }

@@ -45,6 +45,43 @@ pub struct Palette {
 }
 
 impl Palette {
+    pub fn library(dark: bool) -> Self {
+        let rgb = Color32::from_rgb;
+        if dark {
+            Self {
+                window: rgb(24, 24, 26),
+                panel: rgb(33, 33, 36),
+                surface: rgb(44, 44, 47),
+                surface_hover: rgb(58, 58, 62),
+                surface_active: rgb(69, 69, 74),
+                outline: rgb(65, 65, 69),
+                text: rgb(250, 250, 252),
+                secondary: rgb(190, 190, 197),
+                dim: rgb(156, 156, 164),
+                accent: rgb(255, 87, 111),
+                accent_hover: rgb(255, 122, 140),
+                on_accent: rgb(28, 10, 13),
+                ..Self::dark()
+            }
+        } else {
+            Self {
+                window: Color32::WHITE,
+                panel: rgb(245, 245, 247),
+                surface: rgb(239, 239, 242),
+                surface_hover: rgb(229, 229, 234),
+                surface_active: rgb(219, 219, 225),
+                outline: rgb(218, 218, 224),
+                text: rgb(29, 29, 31),
+                secondary: rgb(96, 96, 104),
+                dim: rgb(110, 110, 118),
+                accent: rgb(210, 20, 60),
+                accent_hover: rgb(183, 14, 50),
+                on_accent: Color32::WHITE,
+                ..Self::light()
+            }
+        }
+    }
+
     pub fn dark() -> Self {
         Self {
             tint: Color32::TRANSPARENT,

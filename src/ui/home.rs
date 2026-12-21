@@ -39,7 +39,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         });
         return;
     }
-    super::flair::ambient(app, ui);
+    let library = app.settings.library_layout();
+    if !library {
+        super::flair::ambient(app, ui);
+    }
     ui.add_space(6.0);
     let greeting = crate::util::greeting(app.locale);
     // Settings > Customise can add a name: "Good evening, Louis".
@@ -49,11 +52,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     } else {
         format!("{greeting}, {name}")
     };
-    theme::text(ui, greeting.as_str(), theme::bold(30.0), palette.text);
-    ui.add_space(12.0);
-    quick_access(app, ui);
-    ui.add_space(16.0);
 
+    if library {
+        ui.add_space(22.0);
+        theme::text(
+            ui,
+            gettext(app.locale, "Home"),
+            theme::bold(35.0),
+            palette.text,
+        );
+        ui.add_space(18.0);
+        library_feature(app, ui);
+        library_shelf(app, ui);
+    } else {
+        theme::text(ui, greeting.as_str(), theme::bold(30.0), palette.text);
+        ui.add_space(12.0);
+        quick_access(app, ui);
+        ui.add_space(16.0);
+    }
+
+    if library {
+        let info = egui::UiStackInfo::new(egui::UiKind::Frame)
+            .with_tag_value("library-shelves", library_sizes(ui.available_width()));
+        ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| {
+            shelves(app, ui)
+        });
+    } else {
+        shelves(app, ui);
+    }
+}
+
+fn shelves(app: &mut App, ui: &mut egui::Ui) {
     if app.settings.home.made_for_you.visible {
         made_for_you(app, ui);
         top_mixes(app, ui);
@@ -66,6 +95,307 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     if app.settings.home.recommendations.visible {
         recommendations(app, ui);
     }
+}
+
+/// Use the existing Home data and art loader, including on a cold start.
+fn library_feature(app: &mut App, ui: &mut egui::Ui) {
+    let width = ui.available_width();
+    if width < 360.0 {
+        return;
+    }
+    let side = 640.0;
+    let palette = app.palette;
+    let (name, subtitle, image, page, uri) = if let Loadable::Loaded(albums) =
+        &app.home.new_releases
+        && let Some(album) = albums.first()
+    {
+        (
+            album.name.clone(),
+            crate::api::models::join_names(album.artists.iter().map(|a| a.name.as_str())),
+            pick_image(&album.images, app.art_px(side)).map(str::to_owned),
+            Page::Album(album.id.clone()),
+            album.uri.clone(),
+        )
+    } else if let Some(playlist) = app
+        .library
+        .playlists
+        .get()
+        .into_iter()
+        .flatten()
+        .find(|p| !p.images.is_empty())
+    {
+        (
+            playlist.name.clone(),
+            gettext(app.locale, "Playlist").into_owned(),
+            pick_image(&playlist.images, app.art_px(side)).map(str::to_owned),
+            Page::Playlist(playlist.id.clone()),
+            playlist.uri.clone(),
+        )
+    } else {
+        return;
+    };
+    let height = (ui.ctx().content_rect().height() * 0.32).clamp(245.0, 420.0);
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let tint = app.tint_for(image.as_deref()).unwrap_or(palette.accent);
+    let ink = egui::Color32::WHITE;
+    let shade = super::blend(egui::Color32::BLACK, tint, 0.15);
+    let radius = 17.0;
+    ui.painter().rect_filled(rect, radius, shade);
+    // Crop the original cover, keeping the focal point in the right half.
+    let mut art = rect;
+    art.min.x += width * 0.21;
+    widgets::paint_cover(
+        ui,
+        &palette,
+        image.as_deref(),
+        art,
+        radius,
+        Icon::Music,
+        Some(app.backend.art()),
+    );
+    let mut mesh = egui::Mesh::default();
+    for (at, opacity) in [
+        (0.18, 1.0),
+        (0.26, 1.0),
+        (0.42, 0.86),
+        (0.58, 0.35),
+        (0.76, 0.0),
+    ] {
+        let x = rect.left() + at * width;
+        let n = mesh.vertices.len() as u32;
+        for y in [rect.top(), rect.bottom()] {
+            mesh.colored_vertex(pos2(x, y), shade.gamma_multiply(opacity));
+        }
+        if n > 0 {
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n, n - 1, n + 1);
+        }
+    }
+    ui.painter().add(mesh);
+    let pad = (width * 0.035).clamp(20.0, 60.0);
+    let x = rect.left() + pad;
+    let text_width = width * if width < 650.0 { 0.75 } else { 0.54 };
+    let mut size = (width * 0.049).clamp(32.0, 76.0).min(height * 0.24);
+    let title = loop {
+        let galley = widgets::ellipsized(ui, &name, theme::bold(size), ink, text_width, 2);
+        if size <= 25.0 || (!galley.elided && galley.size().y < height - 147.0) {
+            break galley;
+        }
+        size *= 0.91;
+    };
+    let y = rect.center().y - (title.size().y + 124.0) * 0.5;
+    let kind = if matches!(page, Page::Album(_)) {
+        "FEATURED ALBUM"
+    } else {
+        "FEATURED PLAYLIST"
+    };
+    ui.painter().text(
+        pos2(x, y),
+        egui::Align2::LEFT_TOP,
+        gettext(app.locale, kind),
+        theme::bold(12.0),
+        ink,
+    );
+    ui.painter().galley(pos2(x, y + 26.0), title.clone(), ink);
+    let baseline = y + title.size().y + 40.0;
+    let text_rect = Rect::from_min_size(pos2(x, baseline - 14.0), vec2(text_width, 28.0));
+    crate::bidi::paint_line(
+        &ui.painter().with_clip_rect(text_rect),
+        x,
+        text_rect.right(),
+        baseline,
+        &subtitle,
+        theme::medium(17.0),
+        ink,
+    );
+    let here = app.playing_context_uri().as_deref() == Some(uri.as_str());
+    let playing = here && app.believed_playing();
+    let button = Rect::from_min_size(pos2(x, baseline + 31.0), vec2(114.0, 41.0));
+    let play = ui
+        .interact(button, response.id.with("play"), Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let label = gettext(app.locale, if playing { "Pause" } else { "Play" });
+    play.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, label.as_ref()));
+    ui.painter().rect_filled(
+        button,
+        21.0,
+        if play.hovered() {
+            egui::Color32::from_gray(225)
+        } else {
+            ink
+        },
+    );
+    let dark = egui::Color32::from_gray(28);
+    theme::paint_icon(
+        ui,
+        if playing {
+            Icon::PauseFilled
+        } else {
+            Icon::PlayFilled
+        },
+        Rect::from_center_size(button.center() - vec2(24.0, 0.0), Vec2::splat(17.0)),
+        16.0,
+        dark,
+    );
+    ui.painter().text(
+        button.center() + vec2(10.0, 0.0),
+        egui::Align2::CENTER_CENTER,
+        label,
+        theme::semibold(14.0),
+        dark,
+    );
+    theme::focus_ring(ui, &play);
+    theme::focus_ring(ui, &response);
+    if response.clicked() {
+        app.actions.push(Action::Open(page));
+    }
+    if play.clicked() {
+        app.actions.push(if here {
+            Action::TogglePlay
+        } else {
+            Action::PlayContext {
+                uri,
+                offset_uri: None,
+                offset_index: None,
+            }
+        });
+    }
+    ui.add_space(29.0);
+}
+
+/// Share one responsive grid between all the Library Home shelves.
+fn library_sizes(width: f32) -> (f32, f32) {
+    let columns = ((width / 196.0).floor() as usize).clamp(2, 6);
+    let gap = (width * 0.017).clamp(14.0, 28.0);
+    (((width + gap) / columns as f32 - gap).max(88.0), gap)
+}
+fn library_shelf(app: &mut App, ui: &mut egui::Ui) {
+    let (side, gap) = library_sizes(ui.available_width());
+    let px = app.art_px(side);
+    let mut records: Vec<_> = app
+        .library
+        .albums
+        .items
+        .iter()
+        .take(12)
+        .map(|saved| {
+            let a = &saved.album;
+            (
+                a.name.clone(),
+                crate::api::models::join_names(a.artists.iter().map(|a| a.name.as_str())),
+                pick_image(&a.images, px).map(str::to_owned),
+                Page::Album(a.id.clone()),
+                a.uri.clone(),
+            )
+        })
+        .collect();
+    let heading = if records.is_empty() {
+        records.extend(
+            app.library
+                .playlists
+                .get()
+                .into_iter()
+                .flatten()
+                .filter(|p| !p.images.is_empty())
+                .take(12)
+                .map(|p| {
+                    (
+                        p.name.clone(),
+                        p.owner.display_name.clone().unwrap_or_default(),
+                        pick_image(&p.images, px).map(str::to_owned),
+                        Page::Playlist(p.id.clone()),
+                        p.uri.clone(),
+                    )
+                }),
+        );
+        "Playlists"
+    } else {
+        "Recently Added"
+    };
+    if records.is_empty() {
+        return;
+    }
+    theme::text(
+        ui,
+        gettext(app.locale, heading),
+        theme::bold(23.0),
+        app.palette.text,
+    );
+    ui.add_space(13.0);
+    egui::ScrollArea::horizontal()
+        .id_salt("library-covers")
+        .show(ui, |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (name, artist, image, page, uri) in records {
+                    let (rect, click) =
+                        ui.allocate_exact_size(vec2(side, side + 58.0), Sense::click());
+                    if !ui.is_rect_visible(rect) {
+                        continue;
+                    }
+                    click.widget_info(|| {
+                        egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name)
+                    });
+                    let cover = Rect::from_min_size(rect.min, Vec2::splat(side));
+                    widgets::paint_cover(
+                        ui,
+                        &app.palette,
+                        image.as_deref(),
+                        cover,
+                        10.0,
+                        Icon::Music,
+                        Some(app.backend.art()),
+                    );
+                    for (s, offset, font, color) in [
+                        (&name, 10.0, theme::semibold(15.0), app.palette.text),
+                        (&artist, 31.0, theme::regular(14.0), app.palette.secondary),
+                    ] {
+                        let galley = widgets::ellipsized(ui, s, font, color, side, 1);
+                        ui.painter()
+                            .galley(cover.left_bottom() + vec2(0.0, offset), galley, color);
+                    }
+                    if click.clicked() {
+                        app.actions.push(Action::Open(page));
+                    }
+                    theme::focus_ring(ui, &click);
+                    if ui.rect_contains_pointer(cover) || click.has_focus() {
+                        let here = app.playing_context_uri().as_deref() == Some(uri.as_str());
+                        let playing = here && app.believed_playing();
+                        let button = Rect::from_min_size(
+                            cover.left_bottom() + vec2(12.0, -52.0),
+                            Vec2::splat(40.0),
+                        );
+                        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(button));
+                        if theme::circle_button(
+                            &mut child,
+                            if playing {
+                                Icon::PauseFilled
+                            } else {
+                                Icon::PlayFilled
+                            },
+                            40.0,
+                            egui::Color32::from_black_alpha(150),
+                            egui::Color32::from_black_alpha(210),
+                            egui::Color32::WHITE,
+                            &gettext(app.locale, if playing { "Pause" } else { "Play" }),
+                        )
+                        .clicked()
+                        {
+                            app.actions.push(if here {
+                                Action::TogglePlay
+                            } else {
+                                Action::PlayContext {
+                                    uri,
+                                    offset_uri: None,
+                                    offset_index: None,
+                                }
+                            });
+                        }
+                    }
+                }
+            });
+        });
+    ui.add_space(26.0);
 }
 
 struct Tile {

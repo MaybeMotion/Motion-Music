@@ -6673,6 +6673,130 @@ mod tests {
         panic!("the gallery must scroll {label:?} fully into view at {size:?}");
     }
 
+    #[test]
+    fn playlist_owner_profile_opens_from_name_and_picture_and_returns() {
+        let (ctx, mut app) = accessible_app("playlist-owner-profile");
+        app.backend.shutdown();
+        app.search.query.clear();
+        app.search.committed.clear();
+        app.settings.search_history.clear();
+        let playlist = Page::Playlist("pl1".into());
+        app.open(playlist.clone());
+        for picture in [false, true] {
+            if picture {
+                app.settings.interface_layout = crate::settings::InterfaceLayout::Library;
+            }
+            let frame = |app: &mut App, events| {
+                view_frame_sized(&ctx, app, events, App::frame_ui, egui::vec2(1440.0, 900.0))
+            };
+            for _ in 0..3 {
+                frame(&mut app, vec![]);
+            }
+            let painted = frame(&mut app, vec![]);
+            let name = painted
+                .iter()
+                .find(|(label, r)| label == "Carmine" && r.left() > 350.0 && r.top() < 380.0)
+                .expect("playlist owner name")
+                .1;
+            let point = if picture {
+                name.left_center() - egui::vec2(13.0, 0.0)
+            } else {
+                name.center()
+            };
+            frame(&mut app, pointer_click(point, egui::PointerButton::Primary));
+            let profile = Page::Profile("demo".into());
+            assert_eq!(app.page(), &profile);
+            assert_eq!(app.search.profile.as_ref().unwrap().name, "Carmine");
+            let shown = frame(&mut app, vec![]);
+            sidebar_text(&shown, "Back to playlist");
+            app.open(Page::Playlist("pl2".into()));
+            app.apply(Action::Back, &ctx);
+            assert_eq!(app.page(), &profile);
+            assert_eq!(app.search.profile.as_ref().unwrap().id, "demo");
+            app.apply(Action::Back, &ctx);
+            assert_eq!(app.page(), &playlist);
+            app.apply(Action::Forward, &ctx);
+            assert_eq!(app.page(), &profile);
+            assert_eq!(app.search.profile.as_ref().unwrap().id, "demo");
+            app.apply(Action::Back, &ctx);
+        }
+    }
+
+    #[test]
+    fn library_layout_switch_is_separate_from_the_colour_theme() {
+        let (ctx, mut app) = accessible_app("library-layout-switch");
+        app.backend.shutdown();
+        let theme = app.settings.theme;
+        app.open(Page::Settings);
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::new("settings-filter"), "Interface".to_owned())
+        });
+        for _ in 0..3 {
+            view_frame(&ctx, &mut app, vec![], App::frame_ui);
+        }
+        let painted = view_frame(&ctx, &mut app, vec![], App::frame_ui);
+        let button = painted
+            .iter()
+            .find(|(label, rect)| label == "Library" && rect.left() > 300.0)
+            .expect("Library layout button");
+        view_frame(
+            &ctx,
+            &mut app,
+            pointer_click(button.1.center(), egui::PointerButton::Primary),
+            App::frame_ui,
+        );
+        assert_eq!(app.settings.library_dark(), Some(true));
+        assert_eq!(app.settings.theme, theme);
+        app.open(Page::Home);
+        let painted = view_frame(&ctx, &mut app, vec![], crate::ui::home::show);
+        assert!(painted.iter().any(|(s, _)| s.starts_with("FEATURED ")));
+    }
+
+    #[test]
+    fn library_layout_views_switch_and_return_without_changing_playback() {
+        let (ctx, mut app) = accessible_app("library-layout-views");
+        app.backend.shutdown();
+        app.settings.interface_layout = crate::settings::InterfaceLayout::Library;
+        app.apply(Action::SettingsChanged, &ctx);
+        crate::motion::apply(&ctx, false);
+        app.open(Page::Home);
+        let song = app.now_playing().unwrap().uri;
+        let size = egui::vec2(1440.0, 900.0);
+        for _ in 0..3 {
+            view_frame_sized(&ctx, &mut app, vec![], App::frame_ui, size);
+        }
+        for (tab, label) in [
+            ("Stage", "NOW PLAYING"),
+            ("Studio", "Favourites"),
+            ("Library", "Recently Added"),
+        ] {
+            let before = view_frame_sized(&ctx, &mut app, vec![], App::frame_ui, size);
+            let button = before
+                .iter()
+                .find(|(text, rect)| text == tab && rect.top() < 96.0 && rect.left() > 300.0)
+                .expect("view switcher");
+            view_frame_sized(
+                &ctx,
+                &mut app,
+                pointer_click(button.1.center(), egui::PointerButton::Primary),
+                App::frame_ui,
+                size,
+            );
+            let after = view_frame_sized(&ctx, &mut app, vec![], App::frame_ui, size);
+            sidebar_text(&after, label);
+            assert!(
+                crate::ui::listening::fading(&ctx),
+                "missing transition to {tab}"
+            );
+            assert_eq!(app.now_playing().unwrap().uri, song);
+            assert_eq!(app.page(), &Page::Home);
+        }
+        for _ in 0..20 {
+            view_frame_sized(&ctx, &mut app, vec![], App::frame_ui, size);
+        }
+        assert!(!crate::ui::listening::fading(&ctx));
+    }
+
     /// The bundled catalogue is visible even when a file theme was selected.
     /// The family tabs and preview cards apply the same palettes as the menu.
     #[test]
@@ -7767,7 +7891,10 @@ mod tests {
                     events,
                     ..Default::default()
                 },
-                |ui| crate::ui::search::show(app, ui),
+                |ui| match app.page() {
+                    Page::Profile(_) => crate::ui::search::show_profile(app, ui),
+                    _ => crate::ui::search::show(app, ui),
+                },
             );
             output.textures_delta.clear();
             output
@@ -7807,6 +7934,8 @@ mod tests {
             playlist_count: Some(1),
             playlists: vec![playlist],
         };
+        app.apply(Action::OpenProfile("abc123".into(), "Alice".into()), &ctx);
+        assert_eq!(app.page(), &Page::Profile("abc123".into()));
         app.search.profile = Some(crate::model::ProfileView {
             id: "abc123".into(),
             name: "Alice".into(),

@@ -559,6 +559,10 @@ fn preferred_backdrop_art(small: Option<String>, large: Option<String>) -> Optio
 }
 
 fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
+    paint_backdrop(app, ui, rect, false);
+}
+
+pub(super) fn paint_backdrop(app: &mut App, ui: &mut egui::Ui, rect: Rect, stage: bool) {
     theme::apply_local(ui, &theme::Palette::dark());
     let art = app
         .now_playing()
@@ -572,10 +576,26 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
             texture.id(),
             rect,
             cover_uv(rect.size(), texture.size_vec2()),
-            Color32::from_gray(180),
+            Color32::from_gray(if stage { 245 } else { 180 }),
+        );
+    } else if stage {
+        let tint = app.tint_for(art.as_deref()).unwrap_or(app.palette.accent);
+        theme::paint_gradient(
+            ui,
+            rect,
+            [
+                super::blend(tint, Color32::BLACK, 0.58),
+                tint,
+                super::blend(tint, Color32::BLACK, 0.95),
+            ],
+            0,
         );
     }
-    painter.rect_filled(rect, 0.0, Color32::from_black_alpha(120));
+    painter.rect_filled(
+        rect,
+        0.0,
+        Color32::from_black_alpha(if stage { 108 } else { 120 }),
+    );
     widgets::paint_vertical_gradient(
         ui,
         rect,
